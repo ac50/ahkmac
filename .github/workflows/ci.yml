@@ -25,6 +25,23 @@ jobs:
         with:
           name: ahkmac-${{ github.sha }}
           path: .build/release/ahkmac
+      - name: Assemble app bundle (for calibration)
+        run: |
+          VERSION=$(sed -n 's/^let version = "\(.*\)"$/\1/p' Sources/ahkmac/main.swift)
+          mkdir -p ahkmac.app/Contents/MacOS
+          cp .build/release/ahkmac ahkmac.app/Contents/MacOS/ahkmac
+          awk -v v="$VERSION" -v b="$GITHUB_RUN_NUMBER" '
+            /<key>CFBundleShortVersionString<\/key>/ {print; getline; sub(/__VERSION__/, v); print; next}
+            /<key>CFBundleVersion<\/key>/ {print; getline; sub(/__VERSION__/, b); print; next}
+            {print}' packaging/Info.plist > ahkmac.app/Contents/Info.plist
+          plutil -lint ahkmac.app/Contents/Info.plist
+          codesign --force --sign - ahkmac.app
+          ditto -c -k --keepParent ahkmac.app ahkmac.app.zip
+      - name: Upload app bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: ahkmac-app-${{ github.sha }}
+          path: ahkmac.app.zip
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')

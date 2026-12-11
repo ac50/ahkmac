@@ -16,6 +16,9 @@ Single binary, no dependencies, configured by one text file.
 - **Macros** — `macro name { key/text/sleep/run }` defines a named action
   sequence; bind it from a keymap (`:: macro name`) or a hotstring
   (`=> macro name`).
+- **Finder folder jump** — `ctrl+g :: finder-folder` jumps an Open/Save
+  dialog to the folder shown in Finder; press again to cycle through
+  Finder windows and tabs.
 
 ## Install
 
@@ -38,6 +41,8 @@ cp examples/ahkmac.conf ~/.config/ahkmac.conf
 ./ahkmac my.conf          # explicit config path
 ./ahkmac --check my.conf  # just validate the config
 ./ahkmac --apps           # list running apps and their bundle IDs
+./ahkmac --debug          # log finder-folder probing and jumps to stderr
+./ahkmac --jump-method=ax|paste   # force how finder-folder sends the path
 ```
 
 ahkmac needs the **Accessibility** permission
@@ -72,12 +77,18 @@ a permission that never arrives.
 
 **Fix: in System Settings → Privacy & Security → Accessibility, remove
 ahkmac with the "−" button and add it back** (toggling the checkbox is
-not always enough), then relaunch. To see what ahkmac is doing, run it
-from a terminal — it prints whether it is running or still waiting:
+not always enough), then relaunch. To see what ahkmac is doing, relaunch
+it with logging redirected to a file:
 
 ```sh
-/Applications/ahkmac.app/Contents/MacOS/ahkmac
+pkill ahkmac; open --stderr ~/ahkmac-debug.log /Applications/ahkmac.app --args --debug
+tail -f ~/ahkmac-debug.log
 ```
+
+`open` reuses a running instance and ignores `--args`, hence the `pkill`
+(or use `open -n`). Don't run the inner binary directly from a terminal
+for this: permissions are then checked against the terminal app, not
+ahkmac, so what you see is misleading.
 
 ## Config reference
 
@@ -100,6 +111,7 @@ macro name {                     named, reusable action sequence
     run "shell command"            run via /bin/sh -c, async, fire-and-forget
 }
 source :: macro name             keymap bound to a macro
+source :: finder-folder          jump an Open/Save dialog to Finder's folder
 "trigger" => macro name          hotstring bound to a macro
 ```
 
@@ -112,6 +124,74 @@ source :: macro name             keymap bound to a macro
   end character (see below)
 - Errors are reported with line numbers; duplicate sources/triggers are
   rejected.
+
+### Finder folder jump
+
+```
+ctrl+g :: finder-folder
+```
+
+Bind any chord (`[app]` sections apply as usual).
+
+- In an Open/Save dialog (standalone window or sheet), the key jumps the
+  dialog to the folder shown in Finder's frontmost window.
+- Press again in the same dialog to move to the next Finder window's
+  folder; a new dialog always starts from the frontmost window. Order
+  follows Finder's scripting interface, de-duplicated, and cycles.
+  Background tabs count as separate windows, and so do minimized windows
+  and windows on other Spaces.
+- Outside a dialog the key passes through unchanged, so whatever it
+  normally does (e.g. Ctrl+G in a terminal) still works.
+- Chinese and spaced paths work, including with a Chinese input method.
+- Normally the clipboard is not touched: the path is written straight
+  into the Go to Folder field. Only if that fails does ahkmac fall back to
+  pasting, then restores the clipboard. Data the source app provided
+  directly is restored byte for byte; lazily provided data and types whose
+  meaning depends on the source app (Word links/fields/OLE, file promises)
+  may be lost, as with any clipboard-restoring tool. If the clipboard
+  holds content a password manager marked concealed
+  (`org.nspasteboard.ConcealedType`), it is cleared instead of restored.
+
+Flags: `--debug` logs dialog probing and jumps to stderr;
+`--jump-method=ax|paste` forces how the path is sent (default: write via
+Accessibility, paste as fallback).
+
+**Permissions**
+
+- **Accessibility** — already required (AX reads and synthesized keys).
+- **Automation → Finder** — macOS asks on first use; the press that
+  triggers the prompt is abandoned, so answer it and press again. The
+  Automation pane has no +/− buttons, only switches for existing entries.
+  If the entry is missing, the switch has no effect, or you denied it and
+  want to be asked again, run
+  `tccutil reset AppleEvents io.github.ac50.ahkmac` (no sudo; it resets
+  ahkmac's automation grants for all target apps, including apps driven by
+  `run` macros via osascript), then press the hotkey again.
+- **After upgrades** the ad-hoc signature changes: remove and re-add the
+  Accessibility entry as described above; the Automation grant may also
+  stop working (whether macOS denies silently or asks again is
+  undocumented) — fix it with the `tccutil` command.
+
+**Troubleshooting**
+
+- Only a beep in a dialog: another app (Raycast, Alfred, …) may own
+  ⌘⇧G globally. Pressing ⌘⇧G by hand in the dialog shows the same.
+- Nothing happens when pressed right as a sheet appears: the sheet was
+  still opening, the probe timed out and the key passed through. Press
+  again.
+- macOS 27.3 and later: the permission ahkmac needs moved from
+  Accessibility to "System & App Protection Override". Grant it for all
+  apps; if only some are allowed, probing fails in the others and the
+  key always passes through.
+- If macOS asks whether ahkmac may read the clipboard, allow it under
+  Privacy & Security → Paste from Other Apps (the alert's own Allow lasts
+  for one access only).
+- To see what happens, use the `open --stderr` command from "Nothing
+  happens after launch?" above.
+
+CI builds attach an ad-hoc-signed `ahkmac.app.zip` as an artifact on every
+push. Downloaded artifacts are quarantined:
+`xattr -dr com.apple.quarantine ahkmac.app`.
 
 ### Scoping
 
