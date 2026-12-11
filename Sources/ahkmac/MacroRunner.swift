@@ -5,7 +5,8 @@ import Foundation
 /// Runs macros one at a time on a background queue, FIFO, so `sleep`
 /// never blocks the event-tap callback.
 final class MacroRunner {
-    private let queue = DispatchQueue(label: "ahkmac.macro")
+    /// The action queue: macros and finder-folder jumps run on it one at a time.
+    let queue = DispatchQueue(label: "ahkmac.macro")
     private let source: CGEventSource?
 
     init(source: CGEventSource?) {

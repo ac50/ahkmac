@@ -1,0 +1,532 @@
+import AhkMacCore
+import AppKit
+import ApplicationServices
+import CoreGraphics
+import Foundation
+
+/// One finder-folder jump (spec 5.3). `step` is 1 for a press and the number of extra presses
+/// for a follow-up job. `pressCandidate` is the dialog seen at the press; only `--debug` uses it.
+struct JumpJob {
+    let pid: pid_t
+    let jobID: Int
+    let step: Int
+    let isFollowUp: Bool
+    let pressCandidate: AXUIElement?
+}
+
+/// Spec 5.4 and 5.5. Runs jumps one at a time on the action queue it shares with macros, so
+/// synthesized keys never interleave with a macro's. Every AX call, every clipboard access and
+/// the cycling state stay on that queue. Each job reports to `onFinished` on the main thread
+/// exactly once, and reports success only when the Go To Folder sheet closed after Return.
+///
+/// Before every keystroke or write the target is checked again, and anything that cannot be
+/// read counts as not satisfied (spec 5.0). Esc is never sent. Return is sent a second time
+/// only after a full re-check.
+final class FinderJumper {
+    private let queue: DispatchQueue
+    private let source: CGEventSource?
+    private let method: JumpMethod
+    private let onFinished: (_ pid: pid_t, _ jobID: Int, _ succeeded: Bool) -> Void
+    /// Spec 5.4 step 4: the dialog of the last jump, the index used and when. Only on `queue`.
+    private var cycle: (identity: DialogIdentity, element: AXUIElement, index: Int, at: TimeInterval)?
+
+    init(queue: DispatchQueue, source: CGEventSource?, method: JumpMethod,
+         onFinished: @escaping (_ pid: pid_t, _ jobID: Int, _ succeeded: Bool) -> Void) {
+        self.queue = queue
+        self.source = source
+        self.method = method
+        self.onFinished = onFinished
+    }
+
+    func enqueue(_ job: JumpJob) {
+        queue.async { self.run(job) }
+    }
+
+    // MARK: - Job
+
+    private func run(_ job: JumpJob) {
+        dispatchPrecondition(condition: .onQueue(queue))
+        let trace = Trace(jobID: job.jobID)
+        var succeeded = false
+        defer {
+            let result = succeeded
+            let report = onFinished
+            DispatchQueue.main.async { report(job.pid, job.jobID, result) }
+        }
+        trace.note("start: pid \(job.pid), step \(job.step), \(job.isFollowUp ? "follow-up" : "press"), "
+            + "method \(method.rawValue)")
+        do {
+            try perform(job, trace)
+            succeeded = true
+            trace.note("succeeded")
+        } catch {
+            let halt = error as? Halt ?? Halt.loud("\(error)")
+            trace.note("ended: \(halt.reason)")
+            if halt.audible {
+                Feedback.beep()
+                log("finder-folder: \(halt.reason)")
+            }
+        }
+    }
+
+    /// Spec 5.4 in order. A follow-up job checks the dialog (step 3) before asking Finder.
+    private func perform(_ job: JumpJob, _ trace: Trace) throws {
+        let reader = AXElementReader(pid: job.pid)
+        let dialog: Dialog
+        let paths: [String]
+        if job.isFollowUp {
+            dialog = try recheckDialog(job, reader, trace)
+            paths = try finderFolders(trace)
+            guard dialog.isFrontmost() else { throw Halt.quiet("frontmost app changed while asking Finder") }
+        } else {
+            paths = try finderFolders(trace)
+            dialog = try recheckDialog(job, reader, trace)
+        }
+        let path = selectTarget(paths, job, dialog, trace)
+        let match = try openGoTo(dialog, trace)
+        try sendPath(path, dialog, match, trace)
+        waitForSuggestions(path, dialog, match, trace)
+        try checkBeforeReturn(path, dialog, match)
+        try pressReturn(path, dialog, match, trace)
+    }
+
+    // MARK: - Steps 1–4
+
+    /// Spec 5.4 steps 1–2: the automation pre-check, then Finder's folders.
+    private func finderFolders(_ trace: Trace) throws -> [String] {
+        switch FinderQuery.permission() {
+        case .granted, .finderNotRunning:
+            break
+        case .denied:
+            Feedback.noticeOnce(.automationDenied)
+            throw Halt.loud("not allowed to control Finder (-1743)")
+        case .consentNeeded:
+            FinderQuery.requestConsentIfIdle()
+            Feedback.noticeOnce(.automationConsentPending)
+            throw Halt.loud("waiting for the answer to the 'control Finder' prompt (-1744); press again after it")
+        case .timedOut, .other:
+            trace.note("finder permission unknown, asking Finder anyway")
+        }
+        switch FinderQuery.fetchPaths() {
+        case .paths(let paths):
+            guard !paths.isEmpty else { throw Halt.loud("no Finder window shows a folder") }
+            trace.note("finder folders: \(paths.count)")
+            return paths
+        case .denied:
+            Feedback.noticeOnce(.automationDenied)
+            throw Halt.loud("osascript: not allowed to control Finder (-1743)")
+        case .failed(status: let status, stderr: let stderr):
+            // Status 0 here means the output was unusable, not that osascript failed.
+            if status == EXIT_SUCCESS { throw Halt.loud("cannot read Finder's folders: \(stderr)") }
+            if status < 0 { throw Halt.loud("cannot run osascript: \(stderr)") }
+            throw Halt.loud("osascript exited \(status): \(stderr)")
+        case .timedOut:
+            Feedback.noticeOnce(.automationMaybeWaiting)
+            throw Halt.loud("osascript timed out (maybe waiting for the 'control Finder' prompt)")
+        }
+    }
+
+    /// Spec 5.4 step 3: the job's app is still frontmost and a fresh probe still finds a dialog.
+    /// While the app stays frontmost, a miss is retried every `recheckInterval` up to
+    /// `recheckMax`: a sandboxed app's panel can be unreadable just after Go To Folder closes.
+    private func recheckDialog(_ job: JumpJob, _ reader: AXElementReader, _ trace: Trace) throws -> Dialog {
+        var probes = 0
+        var lastReason: ProbeReason?
+        let found = poll(every: FinderFolderTuning.recheckInterval, for: FinderFolderTuning.recheckMax) {
+            () -> Result<Dialog, Halt>? in
+            guard frontmostPid() == job.pid else { return .failure(Halt.quiet("frontmost app changed (step 3)")) }
+            probes += 1
+            let outcome = probeDialog(reader)
+            lastReason = outcome.reason
+            guard outcome.isDialog, let window = outcome.window, let panel = outcome.candidate else { return nil }
+            return .success(Dialog(pid: job.pid, reader: reader, window: window, panel: panel,
+                                   panelInfo: outcome.candidateInfo,
+                                   allowFallback: outcome.reason == .dialog(.identifier),
+                                   goToAlreadyOpen: outcome.goToAlreadyOpen))
+        }
+        let reason = lastReason.map { "\($0)" } ?? "none"
+        guard let found else { throw Halt.quiet("no dialog on re-check after \(probes) probe(s), last: \(reason)") }
+        let dialog = try found.get()
+        let samePress = job.pressCandidate.map { "\(CFEqual(dialog.panel, $0))" } ?? "n/a"
+        trace.note("re-check: \(reason) after \(probes) probe(s), goToAlreadyOpen \(dialog.goToAlreadyOpen), "
+            + "panel hash \(CFHash(dialog.panel)), same element as at press: \(samePress)")
+        return dialog
+    }
+
+    /// Spec 5.4 step 4. The state is updated as soon as a jump is tried, whatever its outcome,
+    /// so a folder that cannot be reached does not block the cycle.
+    private func selectTarget(_ paths: [String], _ job: JumpJob, _ dialog: Dialog, _ trace: Trace) -> String {
+        let now = monotonicNow()
+        let identity = DialogIdentity(pid: job.pid, identifier: dialog.panelInfo?.identifier,
+                                      role: dialog.panelInfo?.role, frame: dialog.panelInfo?.frame)
+        var sameDialog = false
+        if let last = cycle {
+            sameDialog = DialogIdentity.isSameDialog(cfEqual: CFEqual(dialog.panel, last.element),
+                                                     previous: last.identity, current: identity,
+                                                     secondsSinceLastJump: now - last.at)
+        }
+        let index = FinderFolder.nextCycleIndex(previous: cycle?.index, samePanel: sameDialog,
+                                                step: job.step, count: paths.count)
+        cycle = (identity: identity, element: dialog.panel, index: index, at: now)
+        let path = FinderFolder.withTrailingSlash(paths[index])
+        trace.note("target \(index + 1) of \(paths.count) (same dialog: \(sameDialog), step \(job.step)): \(path)")
+        return path
+    }
+
+    // MARK: - Step 5
+
+    /// Spec 5.4 step 5: opens Go To Folder, or reuses an open one, and focuses its path field.
+    private func openGoTo(_ dialog: Dialog, _ trace: Trace) throws -> GoToMatch<AXUIElement> {
+        waitForModifierRelease(trace)
+        let found: GoToMatch<AXUIElement>?
+        if dialog.goToAlreadyOpen {
+            // 5.2: reuse the sheet the probe saw. No ⌘⇧G, no baseline.
+            let reused = poll(every: FinderFolderTuning.pollInterval, for: FinderFolderTuning.goToWaitMax) {
+                dialog.locate(baseline: nil)
+            }
+            trace.note("Go To Folder already open (probe): \(reused == nil ? "not found" : "found")")
+            found = reused
+        } else if let open = dialog.locate(baseline: nil) {
+            // The probe does not scan a standalone panel's children, so it can miss an open sheet.
+            found = open
+            trace.note("Go To Folder already open: found before ⌘⇧G")
+        } else {
+            guard let baseline = GoToLocator.sheetChildren(reader: dialog.reader, of: dialog.panel) else {
+                throw Halt.quiet("cannot read the panel's sheets for the baseline; no key sent")
+            }
+            guard dialog.isFrontmost() else { throw Halt.quiet("frontmost app changed before ⌘⇧G") }
+            EventSynthesis.postChord(JumpKeys.goTo, source: source)
+            trace.note("sent ⌘⇧G (baseline: \(baseline.count) sheet(s))")
+            found = poll(every: FinderFolderTuning.pollInterval, for: FinderFolderTuning.goToWaitMax) {
+                dialog.locate(baseline: baseline)
+            }
+        }
+        Debug.dump(pid: dialog.pid, root: dialog.panel, label: "go-to", valuesUnder: found?.sheet)
+        guard let match = found else {
+            let app = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "unknown app"
+            throw Halt.loud("Go to Folder did not appear or has no path field (frontmost: \(app)); "
+                + "is ⌘⇧G taken by another app?")
+        }
+        trace.note("Go To Folder sheet by \(match.byIdentifier ? "GoToWindow" : "new-sheet fallback"), "
+            + "field by \(fieldRule(match.field, dialog.reader)), field hash \(CFHash(match.field))")
+        try focus(match.field, dialog, trace)
+        return match
+    }
+
+    /// Spec 5.4 step 5.1: waits for the physical modifiers to be let go, then goes on regardless.
+    /// Each key's own state is read: `flagsState` follows synthesized events and has Caps Lock.
+    private func waitForModifierRelease(_ trace: Trace) {
+        let held = { JumpKeys.modifiers.filter { CGEventSource.keyState(.hidSystemState, key: $0) } }
+        let released = poll(every: FinderFolderTuning.pollInterval, for: FinderFolderTuning.modifierWaitMax) {
+            () -> Bool? in held().isEmpty ? true : nil
+        }
+        let outcome = released == nil ? "still held at the limit, going on" : "released"
+        let stillHeld = held().map { String($0, radix: 16) }.joined(separator: ",")
+        let flags = String(CGEventSource.flagsState(.hidSystemState).rawValue, radix: 16)
+        trace.note("modifiers \(outcome): keyState held [\(stillHeld)] (hex), flagsState 0x\(flags)")
+    }
+
+    /// Spec 5.4 step 5.6: the field's own kAXFocused; set once when it does not come by itself.
+    private func focus(_ field: AXUIElement, _ dialog: Dialog, _ trace: Trace) throws {
+        var focused = waitForFocus(field, dialog.reader, limit: FinderFolderTuning.focusWaitMax)
+        if focused == nil {
+            let result = AXWrite.setFocused(field).map { "\($0)" } ?? "ok"
+            trace.note("path field not focused yet; set kAXFocused: \(result)")
+            focused = waitForFocus(field, dialog.reader, limit: FinderFolderTuning.focusAfterSetMax)
+        }
+        guard focused == true else {
+            throw Halt.loud(focused == false ? "the path field disappeared before it got focus"
+                                             : "the path field did not get focus")
+        }
+        trace.note("path field focused")
+        Thread.sleep(forTimeInterval: FinderFolderTuning.focusSettle)
+    }
+
+    // MARK: - Step 6 and 5.5
+
+    /// Spec 5.4 step 6. `.auto` falls back to pasting (5.5) when the write fails, `.ax` ends the
+    /// job instead, and `.paste` skips the write.
+    private func sendPath(_ path: String, _ dialog: Dialog, _ match: GoToMatch<AXUIElement>, _ trace: Trace) throws {
+        if method != .paste {
+            guard dialog.isFrontmost() else { throw Halt.quiet("frontmost app changed before writing") }
+            if write(path, into: match.field, dialog.reader, trace) { return }
+            guard method == .auto else { throw Halt.loud("writing the path failed (--jump-method=ax)") }
+            trace.note("falling back to pasting")
+        }
+        try paste(path, dialog, match, trace)
+    }
+
+    /// Sets kAXValue, then reads it back until it equals the path. A set that ended in
+    /// `kAXErrorCannotComplete` may still have landed, so it is read back too.
+    private func write(_ path: String, into field: AXUIElement, _ reader: AXElementReader, _ trace: Trace) -> Bool {
+        let error = AXWrite.setValue(field, path)
+        if let error, error != .timeout {
+            trace.note("write: setting AXValue failed (\(error))")
+            return false
+        }
+        let readBack = waitForValue(path, in: field, reader, limit: FinderFolderTuning.writeReadbackMax)
+        trace.note("write: set \(error == nil ? "ok" : "timed out"), read back \(describe(readBack))")
+        return readBack == true
+    }
+
+    /// Spec 5.5. Once `writeTemporary` has replaced the clipboard, the `defer` restores it on
+    /// every way out; on success that is right after the field showed the path.
+    private func paste(_ path: String, _ dialog: Dialog, _ match: GoToMatch<AXUIElement>, _ trace: Trace) throws {
+        // 1. Read permission; the clipboard is not touched when denied.
+        if PasteboardBackup.isReadDenied() {
+            Feedback.noticeOnce(.pasteboardDenied)
+            throw Halt.loud("not allowed to read the clipboard; it was not touched")
+        }
+        trace.note("paste: accessBehavior \(PasteboardBackup.accessBehaviorName())")
+        // 2. Backup.
+        let snapshot: PasteboardSnapshot
+        switch PasteboardBackup.take() {
+        case .success(let saved): snapshot = saved
+        case .failure(let failure): throw Halt.loud("clipboard backup failed (\(failure)); it was not touched")
+        }
+        // 3. The backup can take seconds: check everything again before writing anything.
+        guard dialog.isFrontmost(), probeDialog(dialog.reader).isDialog, dialog.isTarget(match, value: nil) else {
+            throw Halt.quiet("re-check after the clipboard backup failed; nothing written")
+        }
+        // 4. Temporary write; from here on the user's clipboard must be put back.
+        let changeCount = PasteboardBackup.writeTemporary(path)
+        defer {
+            let restored = PasteboardBackup.restore(snapshot, expectedChangeCount: changeCount)
+            trace.note("paste: clipboard \(restored ? "restored" : "not restored")")
+        }
+        // 5. The app must answer, the focus must still be on the field, then ⌘A ⌘V back to back.
+        if case .failed(let kind) = dialog.reader.value(match.field) {
+            throw Halt.loud("the app did not answer before pasting (\(kind))")
+        }
+        guard dialog.isFrontmost(), dialog.isTarget(match, value: nil) else {
+            throw Halt.quiet("focus check before ⌘A failed; nothing pasted")
+        }
+        EventSynthesis.postChord(JumpKeys.selectAll, source: source)
+        EventSynthesis.postChord(JumpKeys.paste, source: source)
+        trace.note("paste: sent ⌘A ⌘V")
+        var pasted = waitForValue(path, in: match.field, dialog.reader, limit: FinderFolderTuning.pasteConfirmMax)
+        if pasted == nil {
+            trace.note("paste: not confirmed yet, waiting longer")
+            pasted = waitForValue(path, in: match.field, dialog.reader,
+                                  limit: FinderFolderTuning.pasteLateMax - FinderFolderTuning.pasteConfirmMax)
+        }
+        guard pasted == true else {
+            throw Halt.loud("pasting the path did not reach the field (\(describe(pasted)))")
+        }
+        trace.note("paste: confirmed")
+    }
+
+    // MARK: - Steps 7–9
+
+    /// Spec 5.4 step 7 (soft): waits for the suggestion list to select the path's row or to show
+    /// no selection. Never fails. Then waits `preReturnDelay`.
+    private func waitForSuggestions(_ path: String, _ dialog: Dialog, _ match: GoToMatch<AXUIElement>,
+                                    _ trace: Trace) {
+        let home = NSHomeDirectory()
+        var last = SuggestionState.unknown
+        let caughtUp = poll(every: FinderFolderTuning.pollInterval, for: FinderFolderTuning.suggestionWaitMax) {
+            () -> Bool? in
+            last = GoToLocator.suggestion(reader: dialog.reader, sheet: match.sheet)
+            switch last {
+            case .noSelection: return true
+            case .selected(let row):
+                return FinderFolder.sameLocation(rowText: row, path: path, home: home) ? true : nil
+            case .unknown: return nil
+            }
+        }
+        let outcome: String
+        if caughtUp != nil {
+            outcome = "caught up (\(last))"
+        } else if last == .unknown {
+            outcome = "not read"
+        } else {
+            outcome = "did not catch up (\(last))"
+        }
+        trace.note("suggestion list \(outcome)")
+        Thread.sleep(forTimeInterval: FinderFolderTuning.preReturnDelay)
+    }
+
+    /// Spec 5.4 step 8: still frontmost, the field focused and still holding the path.
+    private func checkBeforeReturn(_ path: String, _ dialog: Dialog, _ match: GoToMatch<AXUIElement>) throws {
+        guard dialog.isFrontmost() else { throw Halt.quiet("frontmost app changed before Return") }
+        guard case .value(true) = dialog.reader.isFocused(match.field) else {
+            throw Halt.quiet("the path field is not focused, or unreadable, before Return")
+        }
+        guard case .value(let text) = dialog.reader.value(match.field),
+              FinderFolder.fieldValueMatches(text, path: path) else {
+            throw Halt.quiet("the path field does not hold the path, or is unreadable, before Return")
+        }
+    }
+
+    /// Spec 5.4 step 9: Return, then wait for the sheet to close. A second Return only after the
+    /// full re-check; failing that, AXPress the sheet's close button.
+    private func pressReturn(_ path: String, _ dialog: Dialog, _ match: GoToMatch<AXUIElement>,
+                             _ trace: Trace) throws {
+        EventSynthesis.postChord(JumpKeys.enter, source: source)
+        trace.note("sent Return")
+        if waitForClose(dialog, match) {
+            trace.note("Go To Folder closed")
+            return
+        }
+        if dialog.isFrontmost(), dialog.isTarget(match, value: path) {
+            EventSynthesis.postChord(JumpKeys.enter, source: source)
+            trace.note("not closed yet; re-check passed, sent Return once more")
+            if waitForClose(dialog, match) {
+                trace.note("Go To Folder closed after the second Return")
+                return
+            }
+        } else {
+            trace.note("not closed yet; re-check failed, no second Return")
+        }
+        guard let button = GoToLocator.closeButton(reader: dialog.reader, sheet: match.sheet) else {
+            throw Halt.loud("Go to Folder did not close and has no close button; no key sent")
+        }
+        if let error = AXWrite.press(button) {
+            throw Halt.loud("Go to Folder did not close; pressing its close button failed (\(error))")
+        }
+        throw Halt.loud("Go to Folder did not close after Return; pressed its close button")
+    }
+
+    // MARK: - Polling
+
+    /// Calls `body` at once, then every `interval` seconds until it returns a value; nil once
+    /// `limit` seconds have passed (the last call is made at the limit).
+    private func poll<T>(every interval: Double, for limit: Double, _ body: () -> T?) -> T? {
+        let deadline = monotonicNow() + limit
+        while true {
+            if let value = body() { return value }
+            let remaining = deadline - monotonicNow()
+            if remaining <= 0 { return nil }
+            Thread.sleep(forTimeInterval: min(interval, remaining))
+        }
+    }
+
+    /// true once the field has kAXFocused, false when it is gone, nil at the limit (a timeout
+    /// reads as unknown, spec 5.0).
+    private func waitForFocus(_ field: AXUIElement, _ reader: AXElementReader, limit: Double) -> Bool? {
+        poll(every: FinderFolderTuning.pollInterval, for: limit) { () -> Bool? in
+            switch reader.isFocused(field) {
+            case .value(true): return true
+            case .failed(.gone): return false
+            default: return nil
+            }
+        }
+    }
+
+    /// true once the field's value equals `path`, false when it is gone, nil at the limit.
+    private func waitForValue(_ path: String, in field: AXUIElement, _ reader: AXElementReader,
+                              limit: Double) -> Bool? {
+        poll(every: FinderFolderTuning.pollInterval, for: limit) { () -> Bool? in
+            switch reader.value(field) {
+            case .value(let text) where FinderFolder.fieldValueMatches(text, path: path): return true
+            case .failed(.gone): return false
+            default: return nil
+            }
+        }
+    }
+
+    /// Spec 5.4 step 9 "closed": `isClosed` true. Unknown (nil) is not closed.
+    private func waitForClose(_ dialog: Dialog, _ match: GoToMatch<AXUIElement>) -> Bool {
+        let closed = poll(every: FinderFolderTuning.pollInterval, for: FinderFolderTuning.closeWaitMax) {
+            () -> Bool? in
+            GoToLocator.isClosed(reader: dialog.reader, panel: dialog.panel, window: dialog.window,
+                                 match: match) == true ? true : nil
+        }
+        return closed == true
+    }
+}
+
+// MARK: - Helpers
+
+/// The dialog found by step 3: W and the candidate panel, used by every later step.
+private struct Dialog {
+    let pid: pid_t
+    let reader: AXElementReader
+    let window: AXUIElement
+    let panel: AXUIElement
+    let panelInfo: AXNodeInfo?
+    /// Spec 5.4 step 5.4: the new-sheet and lone-text-field fallbacks only for a panel matched
+    /// by identifier.
+    let allowFallback: Bool
+    let goToAlreadyOpen: Bool
+
+    func isFrontmost() -> Bool {
+        frontmostPid() == pid
+    }
+
+    func locate(baseline: [AXUIElement]?) -> GoToMatch<AXUIElement>? {
+        GoToLocator.locate(reader: reader, panel: panel, window: window, baseline: baseline,
+                           allowFallback: allowFallback)
+    }
+
+    /// The sheet is re-found, the field has kAXFocused and is the focused element, and (when
+    /// given) it holds `value`.
+    func isTarget(_ match: GoToMatch<AXUIElement>, value: String?) -> Bool {
+        GoToLocator.fieldIsTarget(reader: reader, panel: panel, window: window, match: match,
+                                  expectedValue: value)
+    }
+}
+
+/// Ends a job early. An audible end beeps and is always logged (spec: "提示音、日志"); a quiet
+/// one is silent and only traced under `--debug`.
+private struct Halt: Error {
+    let reason: String
+    let audible: Bool
+
+    static func loud(_ reason: String) -> Halt { Halt(reason: reason, audible: true) }
+    static func quiet(_ reason: String) -> Halt { Halt(reason: reason, audible: false) }
+}
+
+/// `--debug` lines of one job, stamped with the milliseconds since it started.
+private struct Trace {
+    let jobID: Int
+    let start = monotonicNow()
+
+    func note(_ message: @autoclosure () -> String) {
+        guard Debug.enabled else { return }
+        let text = message()
+        Debug.log("jump \(jobID) +\(Int((monotonicNow() - start) * 1000)) ms: \(text)")
+    }
+}
+
+/// ANSI virtual key codes (spec 5.4).
+private enum JumpKeys {
+    static let goTo = Chord(keyCode: 0x05, modifiers: [.cmd, .shift])
+    static let selectAll = Chord(keyCode: 0x00, modifiers: [.cmd])
+    static let paste = Chord(keyCode: 0x09, modifiers: [.cmd])
+    static let enter = Chord(keyCode: 0x24, modifiers: [])
+    /// Left and right command, shift, option, control (spec 5.4 step 5.1).
+    static let modifiers: [CGKeyCode] = [0x37, 0x36, 0x38, 0x3C, 0x3A, 0x3D, 0x3B, 0x3E]
+}
+
+private func monotonicNow() -> TimeInterval {
+    ProcessInfo.processInfo.systemUptime
+}
+
+private func frontmostPid() -> pid_t? {
+    NSWorkspace.shared.frontmostApplication?.processIdentifier
+}
+
+/// Spec 5.2 probe, same semantics and budget as at the press.
+private func probeDialog(_ reader: AXElementReader) -> ProbeOutcome<AXUIElement> {
+    DialogProbe.run(reader: reader, now: { ProcessInfo.processInfo.systemUptime },
+                    budget: FinderFolderTuning.probeBudget,
+                    osMajor: ProcessInfo.processInfo.operatingSystemVersion.majorVersion,
+                    identifierOnlyFromMajor: FinderFolderTuning.identifierOnlyFromMajor)
+}
+
+/// For `--debug`: which rule accepted the path field (one extra AX read).
+private func fieldRule(_ field: AXUIElement, _ reader: AXElementReader) -> String {
+    if case .value(let info) = reader.info(field), info.identifier == AXNames.pathTextField {
+        return "PathTextField"
+    }
+    return "lone-text-field fallback"
+}
+
+private func describe(_ outcome: Bool?) -> String {
+    switch outcome {
+    case true?: return "matches"
+    case false?: return "field gone"
+    case nil: return "no match in time"
+    }
+}
