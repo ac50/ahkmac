@@ -42,7 +42,8 @@ cp examples/ahkmac.conf ~/.config/ahkmac.conf
 ./ahkmac --check my.conf  # just validate the config
 ./ahkmac --apps           # list running apps and their bundle IDs
 ./ahkmac --debug          # log finder-folder probing and jumps to stderr
-./ahkmac --jump-method=ax|paste   # force how finder-folder sends the path
+./ahkmac --jump-method=ax      # finder-folder: only write the path via Accessibility
+./ahkmac --jump-method=paste   # finder-folder: paste instead of writing via Accessibility
 ```
 
 ahkmac needs the **Accessibility** permission
@@ -136,12 +137,28 @@ Bind any chord (`[app]` sections apply as usual).
 - In an Open/Save dialog (standalone window or sheet), the key jumps the
   dialog to the folder shown in Finder's frontmost window.
 - Press again in the same dialog to move to the next Finder window's
-  folder; a new dialog always starts from the frontmost window. Order
-  follows Finder's scripting interface, de-duplicated, and cycles.
+  folder. A new dialog starts from the frontmost window, except that one
+  opened in the same app at the same position within 30 s of the last
+  jump may continue the cycle. Order follows Finder's scripting
+  interface, de-duplicated, and cycles.
   Background tabs count as separate windows, and so do minimized windows
   and windows on other Spaces.
 - Outside a dialog the key passes through unchanged, so whatever it
-  normally does (e.g. Ctrl+G in a terminal) still works.
+  normally does (e.g. Ctrl+G in a terminal) still works, with two
+  exceptions:
+  - Until calibration restricts detection to the Open/Save panels' own
+    identifiers, some other sheets (e.g. "Save changes?") and
+    dialog-style windows also count as dialogs. There the key is
+    swallowed, ⌘⇧G is sent to that window (running whatever ⌘⇧G does in
+    that app) and you hear a beep. Exclude such apps by binding the key
+    in a `[!…]` section instead of globally:
+    ```
+    apps nojump = com.example.app
+    [!nojump]
+    ctrl+g :: finder-folder
+    ```
+  - Within 1.5 s after a press, further presses in the same app are
+    swallowed and merged into that jump, even if you left the dialog.
 - Chinese and spaced paths work, including with a Chinese input method.
 - Normally the clipboard is not touched: the path is written straight
   into the Go to Folder field. Only if that fails does ahkmac fall back to
@@ -153,8 +170,8 @@ Bind any chord (`[app]` sections apply as usual).
   (`org.nspasteboard.ConcealedType`), it is cleared instead of restored.
 
 Flags: `--debug` logs dialog probing and jumps to stderr;
-`--jump-method=ax|paste` forces how the path is sent (default: write via
-Accessibility, paste as fallback).
+`--jump-method=ax` or `--jump-method=paste` forces how the path is sent
+(default: write via Accessibility, paste as fallback).
 
 **Permissions**
 
@@ -174,8 +191,16 @@ Accessibility, paste as fallback).
 
 **Troubleshooting**
 
-- Only a beep in a dialog: another app (Raycast, Alfred, …) may own
-  ⌘⇧G globally. Pressing ⌘⇧G by hand in the dialog shows the same.
+- Only a beep in a dialog. The causes, most likely first:
+  1. No Finder window shows a real folder (or none is open). Windows
+     showing Recents, AirDrop, Network or a search are skipped; Trash and
+     iCloud Drive work.
+  2. Automation → Finder was denied: run
+     `tccutil reset AppleEvents io.github.ac50.ahkmac` and press again.
+  3. Another app (Raycast, Alfred, …) owns ⌘⇧G globally. Pressing ⌘⇧G
+     by hand in the dialog shows the same.
+- If the dialog is already in that folder, nothing seems to happen:
+  press again to go to the next Finder window's folder.
 - Nothing happens when pressed right as a sheet appears: the sheet was
   still opening, the probe timed out and the key passed through. Press
   again.
