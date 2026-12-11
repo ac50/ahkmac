@@ -196,5 +196,19 @@ final class DialogProbeTests: XCTestCase {
         XCTAssertFalse(DialogIdentity.isSameDialog(cfEqual: false, previous: a, current: a, secondsSinceLastJump: 31))
         let noFrame = DialogIdentity(pid: 1, identifier: nil, role: "AXSheet", frame: nil)
         XCTAssertFalse(DialogIdentity.isSameDialog(cfEqual: false, previous: noFrame, current: noFrame, secondsSinceLastJump: 1))
+        // Within 30 s and not CFEqual: any differing attribute means a different dialog.
+        let frame = AXRect(x: 0, y: 0, width: 10, height: 10)
+        let different = [
+            DialogIdentity(pid: 2, identifier: "open-panel", role: "AXWindow", frame: frame),
+            DialogIdentity(pid: 1, identifier: "save-panel", role: "AXWindow", frame: frame),
+            DialogIdentity(pid: 1, identifier: nil, role: "AXWindow", frame: frame),
+            DialogIdentity(pid: 1, identifier: "open-panel", role: "AXSheet", frame: frame),
+            DialogIdentity(pid: 1, identifier: "open-panel", role: "AXWindow", frame: AXRect(x: 5, y: 0, width: 10, height: 10)),
+            DialogIdentity(pid: 1, identifier: "open-panel", role: "AXWindow", frame: AXRect(x: 0, y: 0, width: 10, height: 12)),
+        ]
+        for b in different {
+            XCTAssertFalse(DialogIdentity.isSameDialog(cfEqual: false, previous: a, current: b, secondsSinceLastJump: 1), "\(b)")
+            XCTAssertFalse(DialogIdentity.isSameDialog(cfEqual: false, previous: b, current: a, secondsSinceLastJump: 1), "\(b)")
+        }
     }
 }

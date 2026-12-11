@@ -62,8 +62,9 @@ enum FinderQuery {
 
     /// Spec 5.4-1, consent case: asks again with the prompt allowed, on its own queue
     /// (the call blocks there until the user answers). Returns at once; while one
-    /// request is waiting for the user, further calls do nothing.
-    static func requestConsentIfIdle() {
+    /// request is waiting for the user, further calls do nothing. `onAnswer` gets the
+    /// answer on the consent queue.
+    static func requestConsentIfIdle(onAnswer: @escaping (FinderPermission) -> Void) {
         consentLock.lock()
         let alreadyAsking = consentInFlight
         consentInFlight = true
@@ -77,7 +78,9 @@ enum FinderQuery {
             Self.consentLock.lock()
             Self.consentInFlight = false
             Self.consentLock.unlock()
-            Debug.log("finder consent: \(Self.classify(status)) (status \(status))")
+            let answer = Self.classify(status)
+            Debug.log("finder consent: \(answer) (status \(status))")
+            onAnswer(answer)
         }
     }
 

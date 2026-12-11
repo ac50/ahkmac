@@ -105,7 +105,7 @@ final class FinderJumper {
             Feedback.noticeOnce(.automationDenied)
             throw Halt.loud("not allowed to control Finder (-1743)")
         case .consentNeeded:
-            FinderQuery.requestConsentIfIdle()
+            FinderQuery.requestConsentIfIdle(onAnswer: Self.consentAnswered)
             Feedback.noticeOnce(.automationConsentPending)
             throw Halt.loud("waiting for the answer to the 'control Finder' prompt (-1744); press again after it")
         case .timedOut, .other:
@@ -127,6 +127,21 @@ final class FinderJumper {
         case .timedOut:
             Feedback.noticeOnce(.automationMaybeWaiting)
             throw Halt.loud("osascript timed out (maybe waiting for the 'control Finder' prompt)")
+        }
+    }
+
+    /// The answer to the consent prompt (any queue). A denial would otherwise go unseen: some
+    /// systems keep reporting "consent needed" after a denial, so every press would only say
+    /// "waiting for the prompt" (spec 5.7).
+    private static func consentAnswered(_ answer: FinderPermission) {
+        switch answer {
+        case .denied:
+            Feedback.noticeOnce(.automationDenied)
+            log("finder-folder: not allowed to control Finder (-1743, answer to the consent request)")
+        case .granted:
+            log("finder-folder: Finder automation granted; press the hotkey again")
+        default:
+            break
         }
     }
 
@@ -165,9 +180,16 @@ final class FinderJumper {
                                       role: dialog.panelInfo?.role, frame: dialog.panelInfo?.frame)
         var sameDialog = false
         if let last = cycle {
-            sameDialog = DialogIdentity.isSameDialog(cfEqual: CFEqual(dialog.panel, last.element),
-                                                     previous: last.identity, current: identity,
-                                                     secondsSinceLastJump: now - last.at)
+            let seconds = now - last.at
+            let cfEqual = CFEqual(dialog.panel, last.element)
+            sameDialog = DialogIdentity.isSameDialog(cfEqual: cfEqual, previous: last.identity, current: identity,
+                                                     secondsSinceLastJump: seconds)
+            // Calibration (spec 5.0, §8.3-4), log only: which rule matched, and does the previous
+            // panel's element read as gone once that panel has closed?
+            let byAttributes = DialogIdentity.isSameDialog(cfEqual: false, previous: last.identity, current: identity,
+                                                           secondsSinceLastJump: seconds)
+            trace.note("identity: CFEqual \(cfEqual), attributes match \(byAttributes), \(Int(seconds)) s since "
+                + "the last jump, previous element \(previousElementState(dialog.reader.info(last.element)))")
         }
         let index = FinderFolder.nextCycleIndex(previous: cycle?.index, samePanel: sameDialog,
                                                 step: job.step, count: paths.count)
@@ -614,6 +636,16 @@ private func describe(_ check: CloseCheck) -> String {
     case let kind?: old = "\(kind)"
     }
     return "\(closed), old sheet/field \(old)"
+}
+
+/// For `--debug`: the previous jump's panel element, read again — value, gone or other.
+private func previousElementState(_ fetch: AXFetch<AXNodeInfo>) -> String {
+    switch fetch {
+    case .value: return "value"
+    case .failed(.gone): return "gone"
+    case .missing: return "other (missing)"
+    case .failed(let kind): return "other (\(kind))"
+    }
 }
 
 /// The part of the pre-key check that failed, for the log.

@@ -155,10 +155,7 @@ final class Remapper {
     private func handleFinderFolder(_ event: CGEvent, keyCode: UInt16,
                                     front: (pid: pid_t, bundleID: String?)?) -> Unmanaged<CGEvent>? {
         let now = ProcessInfo.processInfo.systemUptime
-        for pid in gate.expire(now: now) {
-            log("finder-folder: the jump for pid \(pid) did not report within "
-                + "\(Int(FinderFolderTuning.watchdog)) s; its entry was cleared")
-        }
+        expireStaleJumps(now: now)
         let isAutorepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
         let keyHeldSwallowed = macroHeldKeys.contains(keyCode)
         guard let front else {
@@ -209,13 +206,24 @@ final class Remapper {
         return nil
     }
 
+    /// Spec 5.3 watchdog: clears entries that have not reported within `watchdog` seconds.
+    private func expireStaleJumps(now: Double) {
+        for pid in gate.expire(now: now) {
+            log("finder-folder: the jump for pid \(pid) did not report within "
+                + "\(Int(FinderFolderTuning.watchdog)) s; its entry was cleared")
+        }
+    }
+
     /// Spec 5.3: a jump's report. Only a successful jump with extra presses gets a follow-up;
-    /// otherwise the entry and its extra presses are dropped.
+    /// otherwise the entry and its extra presses are dropped. The watchdog runs first, so a
+    /// report that comes after it would have fired is not honoured.
     private func jobFinished(pid: pid_t, jobID: Int, succeeded: Bool) {
         dispatchPrecondition(condition: .onQueue(.main))
+        let now = ProcessInfo.processInfo.systemUptime
+        expireStaleJumps(now: now)
         let extra = gate.entries[pid].flatMap { $0.jobID == jobID ? $0.extra : nil }
         guard let followUp = gate.onJobFinished(pid: pid, jobID: jobID, succeeded: succeeded,
-                                                now: ProcessInfo.processInfo.systemUptime) else {
+                                                now: now) else {
             Debug.log("finder-folder: jump \(jobID) \(succeeded ? "succeeded" : "failed"); "
                 + (extra.map { "entry cleared, \($0) extra press(es) dropped" }
                    ?? "no matching entry (cleared by the watchdog?), ignored"))
