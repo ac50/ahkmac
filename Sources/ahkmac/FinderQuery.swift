@@ -7,27 +7,46 @@ enum FinderPermission: Equatable {
     case granted, finderNotRunning, denied, consentNeeded, timedOut, other(Int32)
 }
 
-/// Spec 5.4-2: the folders of Finder's windows and tabs, read through osascript.
+/// Spec 5.4-2 and 5.8: one row per Finder window and tab, read through osascript.
 enum FinderFetch {
-    case paths([String]), denied, failed(status: Int32, stderr: String), timedOut
+    case rows([FinderRow]), denied, failed(status: Int32, stderr: String), timedOut
 }
 
-/// Spec 5.4 steps 1–2 and 5.6. `permission()` and `fetchPaths()` block the caller (up to
+/// Spec 5.4 steps 1–2, 5.6 and 5.8. `permission()` and `fetchRows()` block the caller (up to
 /// `permissionWait` / `osascriptTimeout`): call them from the action queue, never from
 /// the main thread or the event-tap callback. Results go to `Debug.log` only; beeps
 /// and notices are the caller's decision.
 enum FinderQuery {
-    /// Spec 5.6, verbatim. Every Finder tab is one `Finder window`; one folder per line.
+    /// Spec 5.8: one row per `Finder window` (every tab is one): index, id, bounds, name and
+    /// POSIX path, separated by character 31 and each ended by character 30 (`FinderOrder`).
+    /// Each field has its own `try`, so a row without a path is still there for matching.
     static let script = """
         set out to ""
+        set fs to character id 31 -- field separator
+        set rs to character id 30 -- row separator
         tell application "Finder"
-        	-- 不要写成 repeat with w in Finder windows:那样遍历的是窗口里显示的文件,不是窗口。
-        	-- count 必须留在 try 外面:没有"自动化"授权时,-1743 要能报出来。
+        	-- count must stay outside try: without Automation permission, -1743 has to surface.
+        	-- Never "repeat with w in Finder windows": that iterates the files shown, not the windows.
         	set n to count Finder windows
         	repeat with i from 1 to n
+        		set wid to 0
+        		set bx to ""
+        		set nm to ""
+        		set p to ""
         		try
-        			set out to out & POSIX path of (target of Finder window i as alias) & linefeed
+        			set p to POSIX path of (target of Finder window i as alias)
         		end try
+        		try
+        			set wid to id of Finder window i
+        		end try
+        		try
+        			set b to bounds of Finder window i
+        			set bx to ((item 1 of b) as text) & "," & (item 2 of b) & "," & (item 3 of b) & "," & (item 4 of b)
+        		end try
+        		try
+        			set nm to name of Finder window i
+        		end try
+        		set out to out & i & fs & wid & fs & bx & fs & nm & fs & p & rs
         	end repeat
         end tell
         return out
@@ -87,7 +106,7 @@ enum FinderQuery {
     /// Runs `script` in an osascript child process (spec 5.6: a stuck child can be
     /// killed, an in-process Apple Event cannot). After `osascriptTimeout` the child
     /// gets SIGTERM, then SIGKILL if it is still there after `osascriptKillGrace`.
-    static func fetchPaths() -> FinderFetch {
+    static func fetchRows() -> FinderFetch {
         let start = ProcessInfo.processInfo.systemUptime
         let process = Process()
         process.executableURL = URL(fileURLWithPath: osascriptPath)
@@ -129,9 +148,11 @@ enum FinderQuery {
             Debug.log("finder fetch: \(message) (\(outData.get()?.count ?? 0) bytes)")
             return .failed(status: status, stderr: message)
         }
-        let paths = FinderFolder.parseFinderPaths(output)
-        Debug.log("finder fetch: \(paths.count) folder(s) in \(elapsedMs(since: start)) ms: \(paths)")
-        return .paths(paths)
+        // osascript ends the output with "\n" after the last row separator; `parseRows` skips
+        // that one-field chunk.
+        let rows = FinderOrder.parseRows(output)
+        Debug.log("finder fetch: \(rows.count) row(s) in \(elapsedMs(since: start)) ms")
+        return .rows(rows)
     }
 
     /// Our environment, with UTF-8 as the CF default and file-system encoding.

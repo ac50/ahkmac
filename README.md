@@ -135,14 +135,15 @@ ctrl+g :: finder-folder
 Bind any chord (`[app]` sections apply as usual).
 
 - In an Open/Save dialog (standalone window or sheet), the key jumps the
-  dialog to the folder shown in Finder's frontmost window.
-- Press again in the same dialog to move to the next Finder window's
-  folder. A newly opened dialog always starts from the first target (the
-  frontmost window); only repeated presses in the same open dialog
-  continue the cycle. Order follows Finder's scripting interface,
-  de-duplicated, and cycles.
-  Background tabs count as separate windows, and so do minimized windows
-  and windows on other Spaces.
+  dialog to the folder of the tab currently shown in the frontmost Finder
+  window.
+- Press again in the same dialog to move on: first to the shown tab of
+  each other Finder window (front to back), then to the background tabs
+  (window by window, in tab-bar order starting right of the shown tab),
+  then to minimized windows and windows on other Spaces. Each folder
+  comes once, and the cycle wraps around. A newly opened dialog always
+  starts from the first target; only repeated presses in the same open
+  dialog continue the cycle.
 - Outside a dialog the key passes through unchanged, so whatever it
   normally does (e.g. Ctrl+G in a terminal) still works, with two
   exceptions:
@@ -200,7 +201,7 @@ Flags: `--debug` logs dialog probing and jumps to stderr;
   3. Another app (Raycast, Alfred, …) owns ⌘⇧G globally. Pressing ⌘⇧G
      by hand in the dialog shows the same.
 - If the dialog is already in that folder, nothing seems to happen:
-  press again to go to the next Finder window's folder.
+  press again to go to the next folder.
 - Nothing happens when pressed right as a sheet appears: the sheet was
   still opening, the probe timed out and the key passed through. Press
   again.

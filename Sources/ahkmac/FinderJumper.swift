@@ -96,7 +96,7 @@ final class FinderJumper {
 
     // MARK: - Steps 1–4
 
-    /// Spec 5.4 steps 1–2: the automation pre-check, then Finder's folders.
+    /// Spec 5.4 steps 1–2: the automation pre-check, then Finder's folders in jump order (5.8).
     private func finderFolders(_ trace: Trace) throws -> [String] {
         switch FinderQuery.permission() {
         case .granted, .finderNotRunning:
@@ -111,8 +111,9 @@ final class FinderJumper {
         case .timedOut, .other:
             trace.note("finder permission unknown, asking Finder anyway")
         }
-        switch FinderQuery.fetchPaths() {
-        case .paths(let paths):
+        switch FinderQuery.fetchRows() {
+        case .rows(let rows):
+            let paths = orderFolders(rows, trace)
             guard !paths.isEmpty else { throw Halt.loud("no Finder window shows a folder") }
             trace.note("finder folders: \(paths.count)")
             return paths
@@ -128,6 +129,47 @@ final class FinderJumper {
             Feedback.noticeOnce(.automationMaybeWaiting)
             throw Halt.loud("osascript timed out (maybe waiting for the 'control Finder' prompt)")
         }
+    }
+
+    /// Spec 5.8: the shown tab of each on-screen Finder window (front to back), then each
+    /// window's background tabs, then the rest. Without Finder's pid or an on-screen Finder
+    /// window the tab bars are not read; `FinderOrder.order` then falls back to AppleScript order.
+    private func orderFolders(_ rows: [FinderRow], _ trace: Trace) -> [String] {
+        var screen: [ScreenWindow] = []
+        var bars: [TabBar] = []
+        var barsNote = "tab bars: not read, Finder is not running"
+        if let pid = FinderWindowsReader.finderPID() {
+            screen = FinderWindowsReader.screenWindows(pid: pid)
+            if screen.isEmpty {
+                barsNote = "tab bars: not read, no on-screen Finder window"
+            } else {
+                let read = FinderWindowsReader.tabBars(pid: pid)
+                bars = read.bars
+                barsNote = read.note
+            }
+        }
+        let result = FinderOrder.order(rows: rows, screen: screen, tabBars: bars)
+        if Debug.enabled {
+            // Spec 5.8 rule 5: the three sources as read, the rule used per window, the final order.
+            for row in rows {
+                let id = row.id.map { String($0) } ?? "none"
+                let path = row.path ?? "none"
+                trace.note("finder row #\(row.index): id \(id), bounds \(rectText(row.bounds)), "
+                    + "name \"\(row.name)\", path \(path)")
+            }
+            for window in screen {
+                trace.note("screen window \(window.number): \(rectText(window.frame))")
+            }
+            for bar in bars {
+                let title = bar.title.map { "\"\($0)\"" } ?? "none"
+                let selected = bar.selected.map { String($0) } ?? "none"
+                trace.note("tab bar \(rectText(bar.frame)), title \(title), tabs \(bar.tabs), selected \(selected)")
+            }
+            trace.note(barsNote)
+            for line in result.notes { trace.note("finder order: \(line)") }
+            for (index, path) in result.paths.enumerated() { trace.note("finder folder \(index + 1): \(path)") }
+        }
+        return result.paths
     }
 
     /// The answer to the consent prompt (any queue). A denial would otherwise go unseen: some
@@ -640,6 +682,13 @@ private func describe(_ check: CloseCheck) -> String {
     case let kind?: old = "\(kind)"
     }
     return "\(closed), old sheet/field \(old)"
+}
+
+/// For `--debug`: "x,y wxh"; "none" without a rect.
+private func rectText(_ rect: AXRect?) -> String {
+    guard let rect else { return "none" }
+    let text = { (value: Double) in String(format: "%g", value) }
+    return "\(text(rect.x)),\(text(rect.y)) \(text(rect.width))x\(text(rect.height))"
 }
 
 /// For `--debug`: the previous jump's panel element, read again — value, gone or other.
