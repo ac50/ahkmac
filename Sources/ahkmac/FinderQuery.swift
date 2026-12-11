@@ -89,6 +89,7 @@ enum FinderQuery {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: osascriptPath)
         process.arguments = ["-e", script]
+        process.environment = utf8Environment()
         let outPipe = Pipe()
         let errPipe = Pipe()
         process.standardInput = FileHandle.nullDevice
@@ -112,7 +113,6 @@ enum FinderQuery {
             Debug.log("finder fetch: osascript timed out after \(elapsedMs(since: start)) ms, stopped")
             return .timedOut
         }
-        let output = String(decoding: outData.get() ?? Data(), as: UTF8.self)
         let errors = String(decoding: errData.get() ?? Data(), as: UTF8.self)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let status = process.terminationStatus
@@ -121,9 +121,23 @@ enum FinderQuery {
             if errors.contains(String(OSStatus(errAEEventNotPermitted))) { return .denied }
             return .failed(status: status, stderr: errors)
         }
+        guard let output = String(data: outData.get() ?? Data(), encoding: .utf8) else {
+            let message = "osascript output is not valid UTF-8"
+            Debug.log("finder fetch: \(message) (\(outData.get()?.count ?? 0) bytes)")
+            return .failed(status: status, stderr: message)
+        }
         let paths = FinderFolder.parseFinderPaths(output)
         Debug.log("finder fetch: \(paths.count) folder(s) in \(elapsedMs(since: start)) ms: \(paths)")
         return .paths(paths)
+    }
+
+    /// Our environment, with UTF-8 as the CF default and file-system encoding.
+    private static func utf8Environment() -> [String: String] {
+        // osascript encodes stdout per __CF_USER_TEXT_ENCODING, not LANG; force UTF-8 so non-ASCII folder names survive.
+        var environment = ProcessInfo.processInfo.environment
+        environment["__CF_USER_TEXT_ENCODING"] = String(format: "0x%X:0x8000100:0x8000100", getuid())
+        if environment["LANG"] == nil { environment["LANG"] = "en_US.UTF-8" }
+        return environment
     }
 
     /// Keeps the target descriptor alive while the C call reads its `aeDesc`.
