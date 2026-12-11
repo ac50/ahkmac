@@ -49,7 +49,8 @@ enum PasteboardBackup {
 
     /// Step 2: backs up the pasteboard as `PasteboardPolicy.plan` allows. A concealed
     /// pasteboard is not read at all. Fails when the pasteboard changed while being read,
-    /// or when it listed types but no data could be read.
+    /// when its items could not be retrieved, or when it listed types but no data could
+    /// be read.
     ///
     /// Known accepted risk (spec 5.5): `data(forType:)` raises an Objective-C exception
     /// (`NSPasteboardCommunicationException`) on pasteboard errors other than a timeout.
@@ -58,7 +59,12 @@ enum PasteboardBackup {
         let pb = NSPasteboard.general
         let start = ProcessInfo.processInfo.systemUptime
         let before = pb.changeCount
-        let pbItems = pb.pasteboardItems ?? []
+        // nil means reading the items failed, not an empty pasteboard: treating it as
+        // empty would let restore() clear content that was never backed up.
+        guard let pbItems = pb.pasteboardItems else {
+            Debug.log("pasteboard backup: failed (nothingReadable), pasteboardItems returned nil")
+            return .failure(.nothingReadable)
+        }
         let itemTypes = pbItems.map { $0.types.map(\.rawValue) }
 
         let snapshot: PasteboardSnapshot
