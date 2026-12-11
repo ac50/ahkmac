@@ -53,8 +53,7 @@ struct AXElementReader: AXTreeReader {
         }
         var info = AXNodeInfo(role: entries[0] as? String, subrole: entries[1] as? String,
                               identifier: entries[2] as? String, title: entries[3] as? String)
-        if let position = entries[4].flatMap({ Self.axValue($0, .cgPoint, CGPoint.zero) }),
-           let size = entries[5].flatMap({ Self.axValue($0, .cgSize, CGSize.zero) }) {
+        if let position = entries[4].flatMap(Self.point), let size = entries[5].flatMap(Self.size) {
             info.frame = AXRect(x: Double(position.x), y: Double(position.y),
                                 width: Double(size.width), height: Double(size.height))
         }
@@ -110,20 +109,28 @@ struct AXElementReader: AXTreeReader {
     /// One entry of a CopyMultipleAttributeValues result: errors arrive as AXValues.
     private static func entry(_ object: AnyObject?) -> AXFetch<AnyObject> {
         guard let object else { return .missing }
-        guard CFGetTypeID(object) == AXValueGetTypeID() else { return .value(object) }
-        let value = object as! AXValue
-        guard AXValueGetType(value) == .axError else { return .value(object) }
+        guard let value = axValue(object, .axError) else { return .value(object) }
         var code: Int32 = AXErrorCodes.failure
         _ = AXValueGetValue(value, .axError, &code)
         return fetchError(code)
     }
 
-    private static func axValue<T>(_ object: AnyObject, _ type: AXValueType, _ initial: T) -> T? {
+    private static func axValue(_ object: AnyObject, _ type: AXValueType) -> AXValue? {
         guard CFGetTypeID(object) == AXValueGetTypeID() else { return nil }
         let value = object as! AXValue
-        guard AXValueGetType(value) == type else { return nil }
-        var result = initial
-        return AXValueGetValue(value, type, &result) ? result : nil
+        return AXValueGetType(value) == type ? value : nil
+    }
+
+    private static func point(_ object: AnyObject) -> CGPoint? {
+        var point = CGPoint.zero
+        guard let value = axValue(object, .cgPoint), AXValueGetValue(value, .cgPoint, &point) else { return nil }
+        return point
+    }
+
+    private static func size(_ object: AnyObject) -> CGSize? {
+        var size = CGSize.zero
+        guard let value = axValue(object, .cgSize), AXValueGetValue(value, .cgSize, &size) else { return nil }
+        return size
     }
 
     private static func element(_ object: AnyObject) -> AXFetch<AXUIElement> {
