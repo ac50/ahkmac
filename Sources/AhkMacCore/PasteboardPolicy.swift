@@ -15,6 +15,19 @@ public enum PasteboardPolicy {
         case read([[String]])
     }
 
+    /// How a backup ended (spec 5.5 step 2).
+    public enum Outcome: Equatable { case ok, changedDuringRead, nothingReadable }
+
+    /// Spec 5.5 step 2, after reading: a change of the pasteboard during the read wins; then a
+    /// `.read` plan whose items listed types (`listedTypeCount`, before filtering) but gave no
+    /// data at all is nothing readable. An empty or concealed plan reads nothing and is ok.
+    public static func outcome(plan: BackupPlan, listedTypeCount: Int, savedPairCount: Int,
+                               changedDuringRead: Bool) -> Outcome {
+        if changedDuringRead { return .changedDuringRead }
+        if case .read = plan, listedTypeCount > 0, savedPairCount == 0 { return .nothingReadable }
+        return .ok
+    }
+
     /// `.read` keeps one entry per original item (possibly empty) so indices line up.
     public static func plan(itemTypes: [[String]]) -> BackupPlan {
         if itemTypes.isEmpty { return .empty }

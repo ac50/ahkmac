@@ -301,7 +301,11 @@ final class FinderJumper {
         guard dialog.isFrontmost(), probeDialog(dialog.reader).isDialog, dialog.isTarget(match, value: nil) else {
             throw Halt.quiet("re-check after the clipboard backup failed; nothing written")
         }
-        // 4. Temporary write; from here on the user's clipboard must be put back.
+        // 4. Temporary write; from here on the user's clipboard must be put back. A copy made since
+        // the backup would be overwritten and then lost to the restore (spec 2.3), so not then.
+        guard !PasteboardBackup.changed(since: snapshot) else {
+            throw Halt.loud("clipboard changed before writing; nothing written")
+        }
         let changeCount = PasteboardBackup.writeTemporary(path)
         defer {
             let restored = PasteboardBackup.restore(snapshot, expectedChangeCount: changeCount)

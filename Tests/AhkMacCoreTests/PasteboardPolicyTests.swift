@@ -20,4 +20,33 @@ final class PasteboardPolicyTests: XCTestCase {
         XCTAssertEqual(PasteboardPolicy.plan(itemTypes: [["com.microsoft.ObjectLink"], ["public.png"]]),
                        .read([[], ["public.png"]]))
     }
+
+    private func outcome(_ plan: PasteboardPolicy.BackupPlan, listed: Int, saved: Int,
+                         changed: Bool = false) -> PasteboardPolicy.Outcome {
+        PasteboardPolicy.outcome(plan: plan, listedTypeCount: listed, savedPairCount: saved, changedDuringRead: changed)
+    }
+
+    func testOutcomeConcealedReadsNothingAndIsOk() {
+        XCTAssertEqual(outcome(.concealed, listed: 2, saved: 0), .ok)
+    }
+
+    func testOutcomeListedTypesButNoDataIsNothingReadable() {
+        XCTAssertEqual(outcome(.read([["public.png"]]), listed: 1, saved: 0), .nothingReadable)
+        // Every listed type filtered out (Word link types only): still nothing readable.
+        XCTAssertEqual(outcome(.read([[]]), listed: 1, saved: 0), .nothingReadable)
+    }
+
+    func testOutcomeChangeDuringReadTakesPrecedence() {
+        XCTAssertEqual(outcome(.read([["public.png"]]), listed: 1, saved: 0, changed: true), .changedDuringRead)
+        XCTAssertEqual(outcome(.read([["public.png"]]), listed: 1, saved: 1, changed: true), .changedDuringRead)
+        XCTAssertEqual(outcome(.concealed, listed: 1, saved: 0, changed: true), .changedDuringRead)
+        XCTAssertEqual(outcome(.empty, listed: 0, saved: 0, changed: true), .changedDuringRead)
+    }
+
+    func testOutcomeOkCases() {
+        XCTAssertEqual(outcome(.empty, listed: 0, saved: 0), .ok)
+        XCTAssertEqual(outcome(.read([["public.png"], ["public.rtf"]]), listed: 2, saved: 1), .ok)
+        // Items that list no types at all hold no data: nothing to lose, ok.
+        XCTAssertEqual(outcome(.read([[]]), listed: 0, saved: 0), .ok)
+    }
 }

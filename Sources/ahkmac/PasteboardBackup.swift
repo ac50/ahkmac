@@ -14,6 +14,8 @@ struct PasteboardSnapshot {
     let byteCount: Int
     /// Types dropped by `PasteboardPolicy`, then types whose data read returned nil.
     let skippedTypes: [String]
+    /// The pasteboard's change count once the read was done; anything written later moves it.
+    let changeCount: Int
 }
 
 enum BackupFailure: Error { case changedDuringRead, nothingReadable }
@@ -66,18 +68,21 @@ enum PasteboardBackup {
             return .failure(.nothingReadable)
         }
         let itemTypes = pbItems.map { $0.types.map(\.rawValue) }
+        let plan = PasteboardPolicy.plan(itemTypes: itemTypes)
 
-        let snapshot: PasteboardSnapshot
-        switch PasteboardPolicy.plan(itemTypes: itemTypes) {
+        let kind: PasteboardSnapshot.Kind
+        var items: [[(type: NSPasteboard.PasteboardType, data: Data)]] = []
+        var skipped: [String] = []
+        var bytes = 0
+        switch plan {
         case .empty:
-            snapshot = PasteboardSnapshot(kind: .empty, items: [], byteCount: 0, skippedTypes: [])
+            kind = .empty
         case .concealed:
-            snapshot = PasteboardSnapshot(kind: .concealed, items: [], byteCount: 0, skippedTypes: [])
+            kind = .concealed
         case .read(let lists):
-            var items: [[(type: NSPasteboard.PasteboardType, data: Data)]] = []
+            kind = .data
             var dropped: [String] = []
             var unreadable: [String] = []
-            var bytes = 0
             for (index, item) in pbItems.enumerated() {
                 let allowed = lists[index]
                 dropped += itemTypes[index].filter { !allowed.contains($0) }
@@ -93,25 +98,34 @@ enum PasteboardBackup {
                 }
                 items.append(pairs)
             }
-            snapshot = PasteboardSnapshot(kind: .data, items: items, byteCount: bytes,
-                                          skippedTypes: dropped + unreadable)
+            skipped = dropped + unreadable
         }
 
         let after = pb.changeCount
         let ms = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
-        let listedTypes = itemTypes.contains { !$0.isEmpty }
-        let savedPairs = snapshot.items.reduce(0) { $0 + $1.count }
+        let snapshot = PasteboardSnapshot(kind: kind, items: items, byteCount: bytes, skippedTypes: skipped,
+                                          changeCount: after)
         let outcome: Result<PasteboardSnapshot, BackupFailure>
-        if after != before {
-            outcome = .failure(.changedDuringRead)
-        } else if snapshot.kind == .data && listedTypes && savedPairs == 0 {
-            outcome = .failure(.nothingReadable)
-        } else {
-            outcome = .success(snapshot)
+        switch PasteboardPolicy.outcome(plan: plan,
+                                        listedTypeCount: itemTypes.reduce(0) { $0 + $1.count },
+                                        savedPairCount: items.reduce(0) { $0 + $1.count },
+                                        changedDuringRead: after != before) {
+        case .ok: outcome = .success(snapshot)
+        case .changedDuringRead: outcome = .failure(.changedDuringRead)
+        case .nothingReadable: outcome = .failure(.nothingReadable)
         }
         Debug.log("pasteboard backup: \(describe(outcome, snapshot.kind)), \(pbItems.count) items, "
             + "\(snapshot.byteCount) bytes, skipped [\(snapshot.skippedTypes.joined(separator: ", "))], \(ms) ms")
         return outcome
+    }
+
+    /// True when something wrote the pasteboard after `snapshot` was taken: writing the
+    /// temporary path then would overwrite that new content, and restoring would lose it.
+    static func changed(since snapshot: PasteboardSnapshot) -> Bool {
+        let current = NSPasteboard.general.changeCount
+        guard current != snapshot.changeCount else { return false }
+        Debug.log("pasteboard: changeCount \(current) != \(snapshot.changeCount) since the backup")
+        return true
     }
 
     /// Step 4: writes `path` as one item marked transient and auto-generated, kept off
