@@ -1,0 +1,168 @@
+import AhkMacCore
+import AppKit
+import Foundation
+
+/// What `PasteboardBackup.take()` saved. `items` keeps one entry per original
+/// pasteboard item, in order; an entry may be empty when none of its types could be read.
+struct PasteboardSnapshot {
+    /// `.empty`: the pasteboard had no items. `.concealed`: an item carried
+    /// `ConcealedType`, so nothing was read; restoring only clears. `.data`: `items` holds
+    /// the saved bytes.
+    enum Kind { case empty, concealed, data }
+    let kind: Kind
+    let items: [[(type: NSPasteboard.PasteboardType, data: Data)]]
+    let byteCount: Int
+    /// Types dropped by `PasteboardPolicy`, then types whose data read returned nil.
+    let skippedTypes: [String]
+}
+
+enum BackupFailure: Error { case changedDuringRead, nothingReadable }
+
+/// Spec 5.5 steps 1, 2, 4 and 6 on `NSPasteboard.general`. Call every function from the
+/// action queue only, never the main thread or the event-tap callback: `take()` waits
+/// for the source app to provide its data, which can take seconds (Word rendering a PDF).
+/// Results go to `Debug.log` only; beeps and notices are the caller's decision.
+enum PasteboardBackup {
+    private static let sourceID = "io.github.ac50.ahkmac"
+
+    /// Step 1: true when macOS 15.4+ reports `.alwaysDeny`. Reads no content and
+    /// shows no prompt. Always false below 15.4.
+    static func isReadDenied() -> Bool {
+        if #available(macOS 15.4, *) {
+            return NSPasteboard.general.accessBehavior == .alwaysDeny
+        }
+        return false
+    }
+
+    /// For `--debug`: the access behavior's case name, or "unavailable" below macOS 15.4.
+    static func accessBehaviorName() -> String {
+        guard #available(macOS 15.4, *) else { return "unavailable" }
+        let behavior = NSPasteboard.general.accessBehavior
+        switch behavior {
+        case .default: return "default"
+        case .ask: return "ask"
+        case .alwaysAllow: return "alwaysAllow"
+        case .alwaysDeny: return "alwaysDeny"
+        @unknown default: return "unknown(\(behavior.rawValue))"
+        }
+    }
+
+    /// Step 2: backs up the pasteboard as `PasteboardPolicy.plan` allows. A concealed
+    /// pasteboard is not read at all. Fails when the pasteboard changed while being read,
+    /// or when it listed types but no data could be read.
+    ///
+    /// Known accepted risk (spec 5.5): `data(forType:)` raises an Objective-C exception
+    /// (`NSPasteboardCommunicationException`) on pasteboard errors other than a timeout.
+    /// Swift cannot catch it, so ahkmac would crash; this is rare and only on this path.
+    static func take() -> Result<PasteboardSnapshot, BackupFailure> {
+        let pb = NSPasteboard.general
+        let start = ProcessInfo.processInfo.systemUptime
+        let before = pb.changeCount
+        let pbItems = pb.pasteboardItems ?? []
+        let itemTypes = pbItems.map { $0.types.map(\.rawValue) }
+
+        let snapshot: PasteboardSnapshot
+        switch PasteboardPolicy.plan(itemTypes: itemTypes) {
+        case .empty:
+            snapshot = PasteboardSnapshot(kind: .empty, items: [], byteCount: 0, skippedTypes: [])
+        case .concealed:
+            snapshot = PasteboardSnapshot(kind: .concealed, items: [], byteCount: 0, skippedTypes: [])
+        case .read(let lists):
+            var items: [[(type: NSPasteboard.PasteboardType, data: Data)]] = []
+            var dropped: [String] = []
+            var unreadable: [String] = []
+            var bytes = 0
+            for (index, item) in pbItems.enumerated() {
+                let allowed = lists[index]
+                dropped += itemTypes[index].filter { !allowed.contains($0) }
+                var pairs: [(type: NSPasteboard.PasteboardType, data: Data)] = []
+                for raw in allowed {
+                    let type = NSPasteboard.PasteboardType(raw)
+                    guard let data = item.data(forType: type) else {
+                        unreadable.append(raw)
+                        continue
+                    }
+                    pairs.append((type: type, data: data))
+                    bytes += data.count
+                }
+                items.append(pairs)
+            }
+            snapshot = PasteboardSnapshot(kind: .data, items: items, byteCount: bytes,
+                                          skippedTypes: dropped + unreadable)
+        }
+
+        let after = pb.changeCount
+        let ms = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
+        let listedTypes = itemTypes.contains { !$0.isEmpty }
+        let savedPairs = snapshot.items.reduce(0) { $0 + $1.count }
+        let outcome: Result<PasteboardSnapshot, BackupFailure>
+        if after != before {
+            outcome = .failure(.changedDuringRead)
+        } else if snapshot.kind == .data && listedTypes && savedPairs == 0 {
+            outcome = .failure(.nothingReadable)
+        } else {
+            outcome = .success(snapshot)
+        }
+        Debug.log("pasteboard backup: \(describe(outcome, snapshot.kind)), \(pbItems.count) items, "
+            + "\(snapshot.byteCount) bytes, skipped [\(snapshot.skippedTypes.joined(separator: ", "))], \(ms) ms")
+        return outcome
+    }
+
+    /// Step 4: writes `path` as one item marked transient and auto-generated, kept off
+    /// Universal Clipboard. Returns the change count after the write, for `restore`.
+    static func writeTemporary(_ path: String) -> Int {
+        let pb = NSPasteboard.general
+        pb.prepareForNewContents(with: .currentHostOnly)
+        let item = NSPasteboardItem()
+        item.setString(path, forType: .string)
+        item.setData(Data(), forType: .init(PasteboardPolicy.transientType))
+        item.setData(Data(), forType: .init(PasteboardPolicy.autoGeneratedType))
+        item.setString(sourceID, forType: .init(PasteboardPolicy.sourceType))
+        let written = pb.writeObjects([item])
+        let count = pb.changeCount
+        Debug.log("pasteboard temporary write: \(written ? "ok" : "failed"), changeCount \(count)")
+        return count
+    }
+
+    /// Step 6: puts the backup back, only when nobody wrote the pasteboard since
+    /// `writeTemporary` returned `expectedChangeCount`. An empty or concealed backup only
+    /// clears. Returns false when it left the pasteboard alone or the write failed.
+    static func restore(_ snapshot: PasteboardSnapshot, expectedChangeCount: Int) -> Bool {
+        let pb = NSPasteboard.general
+        let current = pb.changeCount
+        guard current == expectedChangeCount else {
+            Debug.log("pasteboard restore: skipped, changeCount \(current) != \(expectedChangeCount)")
+            return false
+        }
+        switch snapshot.kind {
+        case .empty, .concealed:
+            pb.clearContents()
+            Debug.log("pasteboard restore: cleared (\(snapshot.kind))")
+            return true
+        case .data:
+            pb.clearContents()
+            let objects = snapshot.items.compactMap { pairs -> NSPasteboardItem? in
+                guard !pairs.isEmpty else { return nil }
+                let item = NSPasteboardItem()
+                for pair in pairs { item.setData(pair.data, forType: pair.type) }
+                return item
+            }
+            guard !objects.isEmpty else {
+                Debug.log("pasteboard restore: cleared, no saved data")
+                return true
+            }
+            let written = pb.writeObjects(objects)
+            Debug.log("pasteboard restore: \(written ? "wrote" : "failed to write") \(objects.count) items, "
+                + "\(snapshot.byteCount) bytes")
+            return written
+        }
+    }
+
+    private static func describe(_ outcome: Result<PasteboardSnapshot, BackupFailure>,
+                                 _ kind: PasteboardSnapshot.Kind) -> String {
+        switch outcome {
+        case .success: return "\(kind)"
+        case .failure(let failure): return "failed (\(failure))"
+        }
+    }
+}
