@@ -64,6 +64,10 @@ public enum ConfigParser {
         let target: RawTarget
         if isKeyword(rhs, "macro") {
             target = .macroName(try parseMacroName(rhs, lineNo: lineNo))
+        } else if rhs == "finder-folder" {
+            target = .finderFolder
+        } else if isKeyword(rhs, "finder-folder") {
+            throw ConfigError(line: lineNo, message: "unexpected content after finder-folder")
         } else {
             target = .chord(try parseChord(rhs, lineNo: lineNo))
         }

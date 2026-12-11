@@ -97,6 +97,9 @@ final class Remapper {
                 macroHeldKeys.insert(keyCode)
                 macroRunner.run(macros[index])
                 return nil
+            case .finderFolder:
+                // Task 11 接线前占位:原样放行
+                return Unmanaged.passUnretained(event)
             }
         }
         if event.getIntegerValueField(.keyboardEventAutorepeat) != 0, macroHeldKeys.contains(keyCode) {

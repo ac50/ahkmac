@@ -38,6 +38,7 @@ struct RawKeymap {
 enum RawTarget {
     case chord(Chord)
     case macroName(String)
+    case finderFolder
 }
 
 struct RawHotstring {
@@ -81,6 +82,8 @@ enum ConfigLinker {
                     throw ConfigError(line: rawRule.line, message: "undefined macro '\(name)'")
                 }
                 target = .macro(index)
+            case .finderFolder:
+                target = .finderFolder
             }
             keymaps.append(KeymapRule(source: rawRule.source, target: target, scope: scope, line: rawRule.line))
         }

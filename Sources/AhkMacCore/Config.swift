@@ -3,6 +3,7 @@
 public enum KeymapTarget: Hashable {
     case chord(Chord)
     case macro(Int)
+    case finderFolder
 }
 
 /// What a hotstring fires: literal replacement text, or a macro to run

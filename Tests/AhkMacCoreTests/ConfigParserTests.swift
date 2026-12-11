@@ -335,4 +335,63 @@ final class ConfigParserTests: XCTestCase {
                 ConfigError(line: 1, message: "invalid macro name 'a.b' (letters, digits, '-', '_' only)"))
         }
     }
+
+    // MARK: finder-folder
+
+    func testFinderFolderTarget() throws {
+        let config = try ConfigParser.parse("ctrl+g :: finder-folder\n")
+        XCTAssertEqual(config.keymaps, [KeymapRule(source: Chord(keyCode: 0x05, modifiers: [.ctrl]),
+                                                   target: .finderFolder, scope: .global, line: 1)])
+    }
+
+    func testFinderFolderTrailingCommentIgnored() throws {
+        let config = try ConfigParser.parse("ctrl+g :: finder-folder   # jump\n")
+        XCTAssertEqual(config.keymaps.first?.target, .finderFolder)
+    }
+
+    func testFinderFolderTrailingContentRejected() {
+        XCTAssertThrowsError(try ConfigParser.parse("ctrl+g :: finder-folder now\n")) {
+            XCTAssertEqual($0 as? ConfigError,
+                           ConfigError(line: 1, message: "unexpected content after finder-folder"))
+        }
+    }
+
+    func testFinderFolderUppercaseRejected() {
+        XCTAssertThrowsError(try ConfigParser.parse("ctrl+g :: FINDER-FOLDER\n")) {
+            XCTAssertEqual($0 as? ConfigError, ConfigError(line: 1, message: "unknown key 'finder-folder'"))
+        }
+    }
+
+    func testFinderFolderScopedAndCoexisting() throws {
+        let config = try ConfigParser.parse("""
+        [com.a.b]
+        ctrl+g :: finder-folder
+        [*]
+        ctrl+g :: down
+        opt+y :: macro m
+        macro m {
+            key cmd+c
+        }
+        """)
+        XCTAssertEqual(config.keymaps.map(\.target),
+                       [.finderFolder, .chord(Chord(keyCode: 0x7D, modifiers: [])), .macro(0)])
+        XCTAssertEqual(config.keymaps.first?.scope, .apps(["com.a.b"]))
+    }
+
+    func testFinderFolderDuplicateInSameScopeRejected() {
+        XCTAssertThrowsError(try ConfigParser.parse("ctrl+g :: finder-folder\nctrl+g :: finder-folder\n")) {
+            XCTAssertEqual($0 as? ConfigError,
+                           ConfigError(line: 2, message: "duplicate keymap source (first defined on line 1)"))
+        }
+    }
+
+    func testFinderFolderNotAllowedAsHotstringOrMacroAction() {
+        XCTAssertThrowsError(try ConfigParser.parse("\"x\" => finder-folder\n")) {
+            XCTAssertEqual($0 as? ConfigError, ConfigError(line: 1, message: "expected opening quote"))
+        }
+        XCTAssertThrowsError(try ConfigParser.parse("macro m {\n    finder-folder\n}\n")) {
+            XCTAssertEqual($0 as? ConfigError,
+                ConfigError(line: 2, message: "unknown macro action 'finder-folder' (key/text/sleep/run)"))
+        }
+    }
 }
