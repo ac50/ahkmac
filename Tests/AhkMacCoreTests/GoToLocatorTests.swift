@@ -65,6 +65,10 @@ final class GoToLocatorTests: XCTestCase {
         GoToLocator.isClosed(reader: t, panel: 2, window: 1, match: m)
     }
 
+    private func closeCheck(_ t: FakeAXTree, _ m: GoToMatch<Int>) -> CloseCheck {
+        GoToLocator.closeCheck(reader: t, panel: 2, window: 1, match: m)
+    }
+
     // MARK: - locate
 
     func testFindsGoToByIdentifier() {
@@ -442,6 +446,54 @@ final class GoToLocatorTests: XCTestCase {
         t = goToTree()
         t.failing[5] = .failure(AXErrorCodes.failure)
         XCTAssertNil(isClosed(t, goTo))
+    }
+
+    func testIsClosedFallsBackToTheReFind() {
+        // The old sheet fails with an error other than InvalidUIElement and is no longer found: closed.
+        var t = goToTree()
+        t.failing[5] = .failure(AXErrorCodes.failure)
+        t.childrenOf[2] = [3]
+        XCTAssertEqual(isClosed(t, goTo), true)
+        XCTAssertEqual(closeCheck(t, goTo), CloseCheck(closed: true, oldElementError: .failure(AXErrorCodes.failure)))
+
+        // The old sheet times out while still among the panel's children: the re-find reads it
+        // too and fails, so unknown.
+        t = goToTree()
+        t.failing[5] = .timeout
+        XCTAssertNil(isClosed(t, goTo))
+        XCTAssertEqual(closeCheck(t, goTo), CloseCheck(closed: nil, oldElementError: .timeout))
+
+        // The old field times out while the sheet is still found: not closed.
+        t = goToTree()
+        t.failing[6] = .timeout
+        XCTAssertEqual(isClosed(t, goTo), false)
+        XCTAssertEqual(closeCheck(t, goTo), CloseCheck(closed: false, oldElementError: .timeout))
+
+        // The old field fails and the sheet is no longer found: closed.
+        t = goToTree()
+        t.failing[6] = .failure(-25211)
+        t.childrenOf[2] = [3]
+        XCTAssertEqual(isClosed(t, goTo), true)
+
+        // A timeout on the sheet does not hide an invalidated field.
+        t = goToTree()
+        t.failing[5] = .timeout
+        t.failing[6] = .gone
+        XCTAssertEqual(closeCheck(t, goTo), CloseCheck(closed: true, oldElementError: .gone))
+
+        // Both old elements answer: no error to report.
+        XCTAssertEqual(closeCheck(goToTree(), goTo), CloseCheck(closed: false, oldElementError: nil))
+    }
+
+    func testIsClosedStructuralReFindIgnoresOldSheetErrors() {
+        // A structural match is re-found by element among the panel's children, without reading it.
+        let m = GoToMatch(sheet: 7, field: 8, byIdentifier: false)
+        let t = newSheetTree()
+        t.add(8, role: AXNames.textField, parent: 7)
+        t.failing[7] = .timeout
+        XCTAssertEqual(closeCheck(t, m), CloseCheck(closed: false, oldElementError: .timeout))
+        t.childrenOf[2] = [3]
+        XCTAssertEqual(closeCheck(t, m), CloseCheck(closed: true, oldElementError: .timeout))
     }
 
     // MARK: - suggestion

@@ -41,6 +41,20 @@ public struct TargetCheck: Equatable {
     public var isSatisfied: Bool { failed == nil }
 }
 
+/// Spec 5.4 step 9 "closed", with what reading the old sheet and field returned.
+public struct CloseCheck: Equatable {
+    /// true closed, false still open, nil unknown.
+    public let closed: Bool?
+    /// The first failure reading the old sheet, then the old field; nil when both answered.
+    /// For `--debug`: calibration needs to see what a torn-down bridged element returns.
+    public let oldElementError: AXErrorKind?
+
+    public init(closed: Bool?, oldElementError: AXErrorKind?) {
+        self.closed = closed
+        self.oldElementError = oldElementError
+    }
+}
+
 /// Spec 5.4 steps 5, 8, 9 and 5.5 steps 3, 7: finds the Go To Folder sheet and its path field,
 /// and re-verifies them before every keystroke or write. Those checks treat anything
 /// unreadable as not satisfied (spec 5.0).
@@ -100,18 +114,25 @@ public enum GoToLocator {
     }
 
     /// Spec 5.4 step 9 "closed": the sheet or field is gone (`kAXErrorInvalidUIElement`), or the
-    /// re-find no longer finds the sheet. nil = unknown (timeout or other failure).
+    /// re-find no longer finds the sheet. nil = unknown (the re-find itself failed).
     public static func isClosed<R: AXTreeReader>(reader: R, panel: R.Node, window: R.Node,
                                                  match: GoToMatch<R.Node>) -> Bool? {
-        do {
-            _ = try read(reader.info(match.sheet))
-            _ = try read(reader.info(match.field))
-            return try !stillPresent(reader, panel, window, match)
-        } catch let failure as ReadFailure {
-            return failure.kind == .gone ? true : nil
-        } catch {
-            return nil
+        closeCheck(reader: reader, panel: panel, window: window, match: match).closed
+    }
+
+    /// `isClosed` with the old elements' read failure. Any other failure than `.gone` on the
+    /// old sheet or field (a timeout does not count as closed; a torn-down bridged element may
+    /// not report InvalidUIElement) leaves the answer to the re-find, which reads only live
+    /// elements.
+    public static func closeCheck<R: AXTreeReader>(reader: R, panel: R.Node, window: R.Node,
+                                                   match: GoToMatch<R.Node>) -> CloseCheck {
+        var failures: [AXErrorKind] = []
+        for node in [match.sheet, match.field] {
+            if case .failed(let kind) = reader.info(node), kind != .missing { failures.append(kind) }
         }
+        if failures.contains(.gone) { return CloseCheck(closed: true, oldElementError: .gone) }
+        let present = try? stillPresent(reader, panel, window, match)
+        return CloseCheck(closed: present.map { !$0 }, oldElementError: failures.first)
     }
 
     /// Spec 5.5 step 7: the first AXTable/AXOutline in the sheet, its first selected row, and

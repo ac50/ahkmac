@@ -387,7 +387,7 @@ final class FinderJumper {
         try checkBeforeReturn(path, dialog, match, trace)
         EventSynthesis.postChord(JumpKeys.enter, source: source)
         trace.note("sent Return")
-        if waitForClose(dialog, match) {
+        if waitForClose(dialog, match, trace) {
             trace.note("Go To Folder closed")
             return
         }
@@ -396,13 +396,20 @@ final class FinderJumper {
         if recheck.isSatisfied, dialog.isFrontmost() {
             EventSynthesis.postChord(JumpKeys.enter, source: source)
             trace.note("not closed yet; re-check passed, sent Return once more")
-            if waitForClose(dialog, match) {
+            if waitForClose(dialog, match, trace) {
                 trace.note("Go To Folder closed after the second Return")
                 return
             }
         } else {
             let why = recheck.isSatisfied ? "the frontmost app changed" : describe(recheck)
             trace.note("not closed yet; re-check failed (\(why)), no second Return")
+        }
+        // A sheet that closed just after the wait is a success, not a missing close button.
+        let late = dialog.closeCheck(match)
+        trace.note("last close check: \(describe(late))")
+        if late.closed == true {
+            trace.note("Go To Folder closed late")
+            return
         }
         guard let button = GoToLocator.closeButton(reader: dialog.reader, sheet: match.sheet) else {
             throw Halt.loud("Go to Folder did not close and has no close button; no key sent")
@@ -451,12 +458,18 @@ final class FinderJumper {
         }
     }
 
-    /// Spec 5.4 step 9 "closed": `isClosed` true. Unknown (nil) is not closed.
-    private func waitForClose(_ dialog: Dialog, _ match: GoToMatch<AXUIElement>) -> Bool {
+    /// Spec 5.4 step 9 "closed": `closeCheck` true. Unknown (nil) is not closed. Under `--debug`
+    /// each change in the result is noted, with what reading the old elements returned.
+    private func waitForClose(_ dialog: Dialog, _ match: GoToMatch<AXUIElement>, _ trace: Trace) -> Bool {
+        var noted: CloseCheck?
         let closed = poll(every: FinderFolderTuning.pollInterval, for: FinderFolderTuning.closeWaitMax) {
             () -> Bool? in
-            GoToLocator.isClosed(reader: dialog.reader, panel: dialog.panel, window: dialog.window,
-                                 match: match) == true ? true : nil
+            let check = dialog.closeCheck(match)
+            if check != noted {
+                noted = check
+                trace.note("close check: \(describe(check))")
+            }
+            return check.closed == true ? true : nil
         }
         return closed == true
     }
@@ -489,6 +502,11 @@ private struct Dialog {
     /// given) it holds `value`.
     func isTarget(_ match: GoToMatch<AXUIElement>, value: String?) -> Bool {
         targetCheck(match, value: value).isSatisfied
+    }
+
+    /// Spec 5.4 step 9 "closed", with the old elements' read failure.
+    func closeCheck(_ match: GoToMatch<AXUIElement>) -> CloseCheck {
+        GoToLocator.closeCheck(reader: reader, panel: panel, window: window, match: match)
     }
 
     /// `isTarget`, naming the part that failed.
@@ -580,6 +598,18 @@ private func fieldRule(_ field: AXUIElement, _ reader: AXElementReader) -> Strin
         return "PathTextField"
     }
     return "lone-text-field fallback"
+}
+
+/// For `--debug`: a close check, with the old sheet's or field's error code (calibration).
+private func describe(_ check: CloseCheck) -> String {
+    let closed = check.closed.map { $0 ? "closed" : "open" } ?? "unknown"
+    let old: String
+    switch check.oldElementError {
+    case nil: old = "answered"
+    case .failure(let code)?: old = "AX error \(code)"
+    case let kind?: old = "\(kind)"
+    }
+    return "\(closed), old sheet/field \(old)"
 }
 
 /// The part of the pre-key check that failed, for the log.
