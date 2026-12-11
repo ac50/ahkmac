@@ -137,10 +137,10 @@ Bind any chord (`[app]` sections apply as usual).
 - In an Open/Save dialog (standalone window or sheet), the key jumps the
   dialog to the folder shown in Finder's frontmost window.
 - Press again in the same dialog to move to the next Finder window's
-  folder. A new dialog starts from the frontmost window, except that one
-  opened in the same app at the same position within 30 s of the last
-  jump may continue the cycle. Order follows Finder's scripting
-  interface, de-duplicated, and cycles.
+  folder. A newly opened dialog always starts from the first target (the
+  frontmost window); only repeated presses in the same open dialog
+  continue the cycle. Order follows Finder's scripting interface,
+  de-duplicated, and cycles.
   Background tabs count as separate windows, and so do minimized windows
   and windows on other Spaces.
 - Outside a dialog the key passes through unchanged, so whatever it

@@ -191,11 +191,11 @@ final class DialogProbeTests: XCTestCase {
 
     func testIsSameDialog() {
         let a = DialogIdentity(pid: 1, identifier: "open-panel", role: "AXWindow", frame: AXRect(x: 0, y: 0, width: 10, height: 10))
-        XCTAssertTrue(DialogIdentity.isSameDialog(cfEqual: true, previous: a, current: a, secondsSinceLastJump: 99))
-        XCTAssertTrue(DialogIdentity.isSameDialog(cfEqual: false, previous: a, current: a, secondsSinceLastJump: 29))
-        XCTAssertFalse(DialogIdentity.isSameDialog(cfEqual: false, previous: a, current: a, secondsSinceLastJump: 31))
+        XCTAssertTrue(DialogIdentity.isSameDialog(cfEqual: true, previous: a, current: a, secondsSinceLastJump: 99, previousGone: false))
+        XCTAssertTrue(DialogIdentity.isSameDialog(cfEqual: false, previous: a, current: a, secondsSinceLastJump: 29, previousGone: false))
+        XCTAssertFalse(DialogIdentity.isSameDialog(cfEqual: false, previous: a, current: a, secondsSinceLastJump: 31, previousGone: false))
         let noFrame = DialogIdentity(pid: 1, identifier: nil, role: "AXSheet", frame: nil)
-        XCTAssertFalse(DialogIdentity.isSameDialog(cfEqual: false, previous: noFrame, current: noFrame, secondsSinceLastJump: 1))
+        XCTAssertFalse(DialogIdentity.isSameDialog(cfEqual: false, previous: noFrame, current: noFrame, secondsSinceLastJump: 1, previousGone: false))
         // Within 30 s and not CFEqual: any differing attribute means a different dialog.
         let frame = AXRect(x: 0, y: 0, width: 10, height: 10)
         let different = [
@@ -207,8 +207,19 @@ final class DialogProbeTests: XCTestCase {
             DialogIdentity(pid: 1, identifier: "open-panel", role: "AXWindow", frame: AXRect(x: 0, y: 0, width: 10, height: 12)),
         ]
         for b in different {
-            XCTAssertFalse(DialogIdentity.isSameDialog(cfEqual: false, previous: a, current: b, secondsSinceLastJump: 1), "\(b)")
-            XCTAssertFalse(DialogIdentity.isSameDialog(cfEqual: false, previous: b, current: a, secondsSinceLastJump: 1), "\(b)")
+            XCTAssertFalse(DialogIdentity.isSameDialog(cfEqual: false, previous: a, current: b, secondsSinceLastJump: 1, previousGone: false), "\(b)")
+            XCTAssertFalse(DialogIdentity.isSameDialog(cfEqual: false, previous: b, current: a, secondsSinceLastJump: 1, previousGone: false), "\(b)")
         }
+    }
+
+    /// A dialog closed and reopened in the same place: its previous element reads as gone.
+    func testIsSameDialogPreviousGone() {
+        let a = DialogIdentity(pid: 1, identifier: "open-panel", role: "AXSheet", frame: AXRect(x: 0, y: 0, width: 10, height: 10))
+        // Identical attributes within 30 s, but the previous dialog has closed: a new dialog.
+        XCTAssertFalse(DialogIdentity.isSameDialog(cfEqual: false, previous: a, current: a, secondsSinceLastJump: 8, previousGone: true))
+        // The previous element still answers: the attribute rule applies.
+        XCTAssertTrue(DialogIdentity.isSameDialog(cfEqual: false, previous: a, current: a, secondsSinceLastJump: 8, previousGone: false))
+        // CFEqual wins over a gone read.
+        XCTAssertTrue(DialogIdentity.isSameDialog(cfEqual: true, previous: a, current: a, secondsSinceLastJump: 8, previousGone: true))
     }
 }

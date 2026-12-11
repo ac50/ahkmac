@@ -99,11 +99,15 @@ public struct DialogIdentity: Equatable {
         self.frame = frame
     }
 
-    /// Same dialog when CFEqual says so, or pid/identifier/role/frame all match (frame
-    /// present) and the last jump was less than `sameDialogWindow` seconds ago.
+    /// Same dialog when CFEqual says so. Otherwise a different dialog when the previous
+    /// element reads as gone (the previous dialog closed, so this one was reopened, even in
+    /// the same place); else when pid/identifier/role/frame all match (frame present) and
+    /// the last jump was less than `sameDialogWindow` seconds ago.
     public static func isSameDialog(cfEqual: Bool, previous: DialogIdentity, current: DialogIdentity,
-                                    secondsSinceLastJump: Double) -> Bool {
-        cfEqual || (previous == current && current.frame != nil
-                    && secondsSinceLastJump < FinderFolderTuning.sameDialogWindow)
+                                    secondsSinceLastJump: Double, previousGone: Bool) -> Bool {
+        if cfEqual { return true }
+        if previousGone { return false }
+        return previous == current && current.frame != nil
+            && secondsSinceLastJump < FinderFolderTuning.sameDialogWindow
     }
 }

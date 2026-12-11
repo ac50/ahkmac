@@ -182,14 +182,18 @@ final class FinderJumper {
         if let last = cycle {
             let seconds = now - last.at
             let cfEqual = CFEqual(dialog.panel, last.element)
+            // A previous panel whose element reads as gone has closed: this dialog was reopened.
+            // Only `.gone` counts; a timeout or other error is not proof that it closed.
+            let previousFetch = dialog.reader.info(last.element)
+            let previousGone: Bool
+            if case .failed(.gone) = previousFetch { previousGone = true } else { previousGone = false }
             sameDialog = DialogIdentity.isSameDialog(cfEqual: cfEqual, previous: last.identity, current: identity,
-                                                     secondsSinceLastJump: seconds)
-            // Calibration (spec 5.0, §8.3-4), log only: which rule matched, and does the previous
-            // panel's element read as gone once that panel has closed?
+                                                     secondsSinceLastJump: seconds, previousGone: previousGone)
+            // Calibration (spec 5.0, §8.3-4), log only: which rule matched without CFEqual.
             let byAttributes = DialogIdentity.isSameDialog(cfEqual: false, previous: last.identity, current: identity,
-                                                           secondsSinceLastJump: seconds)
+                                                           secondsSinceLastJump: seconds, previousGone: previousGone)
             trace.note("identity: CFEqual \(cfEqual), attributes match \(byAttributes), \(Int(seconds)) s since "
-                + "the last jump, previous element \(previousElementState(dialog.reader.info(last.element)))")
+                + "the last jump, previous element \(previousElementState(previousFetch))")
         }
         let index = FinderFolder.nextCycleIndex(previous: cycle?.index, samePanel: sameDialog,
                                                 step: job.step, count: paths.count)
