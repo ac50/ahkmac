@@ -10,6 +10,7 @@ public enum FinderFolderTuning {
     public static let watchdog = 20.0                      // 5.3
     public static let permissionWait = 1.0                 // 5.4-1
     public static let osascriptTimeout = 10.0              // 5.4-2
+    public static let osascriptKillGrace = 0.2             // 5.4-2 超时 terminate 后、SIGKILL 前的宽限
     public static let recheckInterval = 0.030              // 5.4-3
     public static let recheckMax = 1.0                     // 5.4-3
     public static let sameDialogWindow = 30.0              // 5.0 同一性退化判定

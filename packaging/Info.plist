@@ -18,5 +18,7 @@
     <string>13.0</string>
     <key>LSUIElement</key>
     <true/>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>ahkmac reads the folders open in Finder so the finder-folder hotkey can jump open/save dialogs there.</string>
 </dict>
 </plist>

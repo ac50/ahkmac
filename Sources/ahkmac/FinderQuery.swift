@@ -1,0 +1,189 @@
+import AhkMacCore
+import CoreServices
+import Foundation
+
+/// Spec 5.4-1: whether ahkmac may send Apple Events to Finder, asked without prompting.
+enum FinderPermission: Equatable {
+    case granted, finderNotRunning, denied, consentNeeded, timedOut, other(Int32)
+}
+
+/// Spec 5.4-2: the folders of Finder's windows and tabs, read through osascript.
+enum FinderFetch {
+    case paths([String]), denied, failed(status: Int32, stderr: String), timedOut
+}
+
+/// Spec 5.4 steps 1–2 and 5.6. `permission()` and `fetchPaths()` block the caller (up to
+/// `permissionWait` / `osascriptTimeout`): call them from the action queue, never from
+/// the main thread or the event-tap callback. Results go to `Debug.log` only; beeps
+/// and notices are the caller's decision.
+enum FinderQuery {
+    /// Spec 5.6, verbatim. Every Finder tab is one `Finder window`; one folder per line.
+    static let script = """
+        set out to ""
+        tell application "Finder"
+        	-- 不要写成 repeat with w in Finder windows:那样遍历的是窗口里显示的文件,不是窗口。
+        	-- count 必须留在 try 外面:没有"自动化"授权时,-1743 要能报出来。
+        	set n to count Finder windows
+        	repeat with i from 1 to n
+        		try
+        			set out to out & POSIX path of (target of Finder window i as alias) & linefeed
+        		end try
+        	end repeat
+        end tell
+        return out
+        """
+
+    private static let finderBundleID = "com.apple.finder"
+    private static let osascriptPath = "/usr/bin/osascript"
+
+    private static let permissionQueue = DispatchQueue(label: "ahkmac.finder.permission")
+    private static let consentQueue = DispatchQueue(label: "ahkmac.finder.consent")
+    private static let consentLock = NSLock()
+    private static var consentInFlight = false
+
+    /// Waits at most `permissionWait`. A call still running after that (it has been
+    /// reported to hang) keeps the permission queue busy; its late answer is dropped.
+    static func permission() -> FinderPermission {
+        let answer = Slot<OSStatus>()
+        let done = DispatchSemaphore(value: 0)
+        permissionQueue.async {
+            answer.set(Self.determine(askUserIfNeeded: false))
+            done.signal()
+        }
+        guard done.wait(timeout: .now() + FinderFolderTuning.permissionWait) == .success,
+              let status = answer.get() else {
+            Debug.log("finder permission: no answer within \(FinderFolderTuning.permissionWait) s")
+            return .timedOut
+        }
+        let result = classify(status)
+        Debug.log("finder permission: \(result) (status \(status))")
+        return result
+    }
+
+    /// Spec 5.4-1, consent case: asks again with the prompt allowed, on its own queue
+    /// (the call blocks there until the user answers). Returns at once; while one
+    /// request is waiting for the user, further calls do nothing.
+    static func requestConsentIfIdle() {
+        consentLock.lock()
+        let alreadyAsking = consentInFlight
+        consentInFlight = true
+        consentLock.unlock()
+        guard !alreadyAsking else {
+            Debug.log("finder consent: a prompt is already waiting for the user")
+            return
+        }
+        consentQueue.async {
+            let status = Self.determine(askUserIfNeeded: true)
+            Self.consentLock.lock()
+            Self.consentInFlight = false
+            Self.consentLock.unlock()
+            Debug.log("finder consent: \(Self.classify(status)) (status \(status))")
+        }
+    }
+
+    /// Runs `script` in an osascript child process (spec 5.6: a stuck child can be
+    /// killed, an in-process Apple Event cannot). After `osascriptTimeout` the child
+    /// gets SIGTERM, then SIGKILL if it is still there after `osascriptKillGrace`.
+    static func fetchPaths() -> FinderFetch {
+        let start = ProcessInfo.processInfo.systemUptime
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: osascriptPath)
+        process.arguments = ["-e", script]
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = outPipe
+        process.standardError = errPipe
+        let exited = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exited.signal() }
+        do {
+            try process.run()
+        } catch {
+            Debug.log("finder fetch: osascript failed to start: \(error.localizedDescription)")
+            return .failed(status: -1, stderr: error.localizedDescription)
+        }
+        // Each pipe is read to its end on its own thread, so a full pipe never stalls osascript.
+        let drained = DispatchGroup()
+        let outData = drain(outPipe, into: drained)
+        let errData = drain(errPipe, into: drained)
+        let deadline = DispatchTime.now() + FinderFolderTuning.osascriptTimeout
+        guard exited.wait(timeout: deadline) == .success, drained.wait(timeout: deadline) == .success else {
+            stop(process, exited: exited)
+            Debug.log("finder fetch: osascript timed out after \(elapsedMs(since: start)) ms, stopped")
+            return .timedOut
+        }
+        let output = String(decoding: outData.get() ?? Data(), as: UTF8.self)
+        let errors = String(decoding: errData.get() ?? Data(), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let status = process.terminationStatus
+        guard process.terminationReason == .exit, status == EXIT_SUCCESS else {
+            Debug.log("finder fetch: osascript exited \(status) after \(elapsedMs(since: start)) ms: \(errors)")
+            if errors.contains(String(OSStatus(errAEEventNotPermitted))) { return .denied }
+            return .failed(status: status, stderr: errors)
+        }
+        let paths = FinderFolder.parseFinderPaths(output)
+        Debug.log("finder fetch: \(paths.count) folder(s) in \(elapsedMs(since: start)) ms: \(paths)")
+        return .paths(paths)
+    }
+
+    /// Keeps the target descriptor alive while the C call reads its `aeDesc`.
+    private static func determine(askUserIfNeeded: Bool) -> OSStatus {
+        let target = NSAppleEventDescriptor(bundleIdentifier: finderBundleID)
+        return withExtendedLifetime(target) {
+            AEDeterminePermissionToAutomateTarget(target.aeDesc, AEEventClass(typeWildCard),
+                                                  AEEventID(typeWildCard), askUserIfNeeded)
+        }
+    }
+
+    private static func classify(_ status: OSStatus) -> FinderPermission {
+        switch status {
+        case OSStatus(noErr): return .granted
+        case OSStatus(procNotFound): return .finderNotRunning
+        case OSStatus(errAEEventNotPermitted): return .denied
+        case OSStatus(errAEEventWouldRequireUserConsent): return .consentNeeded
+        default: return .other(status)
+        }
+    }
+
+    /// Reads the pipe to its end on a background queue; `group` is left once it is done.
+    private static func drain(_ pipe: Pipe, into group: DispatchGroup) -> Slot<Data> {
+        let slot = Slot<Data>()
+        let handle = pipe.fileHandleForReading
+        group.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            slot.set((try? handle.readToEnd()) ?? Data())
+            group.leave()
+        }
+        return slot
+    }
+
+    private static func stop(_ process: Process, exited: DispatchSemaphore) {
+        guard process.isRunning else { return }
+        process.terminate()
+        if exited.wait(timeout: .now() + FinderFolderTuning.osascriptKillGrace) == .timedOut, process.isRunning {
+            kill(process.processIdentifier, SIGKILL)
+        }
+    }
+
+    private static func elapsedMs(since start: TimeInterval) -> Int {
+        Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
+    }
+}
+
+/// Hands one value from a worker queue to a waiter that may already have given up.
+private final class Slot<Value> {
+    private let lock = NSLock()
+    private var value: Value?
+
+    func set(_ newValue: Value) {
+        lock.lock()
+        value = newValue
+        lock.unlock()
+    }
+
+    func get() -> Value? {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+}
