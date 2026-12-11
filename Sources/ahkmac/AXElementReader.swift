@@ -86,6 +86,13 @@ struct AXElementReader: AXTreeReader {
         }
     }
 
+    func pid(_ node: AXUIElement) -> AXFetch<Int32> {
+        var owner: pid_t = 0
+        let err = AXUIElementGetPid(node, &owner)
+        guard err == .success else { return Self.fetchError(Int32(err.rawValue)) }
+        return .value(owner)
+    }
+
     func isSame(_ a: AXUIElement, _ b: AXUIElement) -> Bool {
         CFEqual(a, b)
     }

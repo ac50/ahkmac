@@ -19,6 +19,28 @@ extension GoToMatch: Equatable where Node: Equatable {}
 /// The Go To sheet's suggestion list (spec 5.5 step 7).
 public enum SuggestionState: Equatable { case noSelection, selected(String), unknown }
 
+/// The pre-key check of spec 5.4 steps 8–9 and 5.5 steps 3 and 5, naming the first part that
+/// was not satisfied, so a refusal can say why.
+public struct TargetCheck: Equatable {
+    /// In checking order: the sheet re-find, the field's own `kAXFocused`, the focused element
+    /// (spec 5.0 read), the field's value.
+    public enum Part: Equatable { case sheet, fieldFocus, focusedElement, value }
+
+    /// nil when every part was satisfied.
+    public let failed: Part?
+    /// Set when `failed` comes from a read that failed rather than from an answer.
+    public let error: AXErrorKind?
+
+    public static var satisfied: TargetCheck { TargetCheck(failed: nil) }
+
+    public init(failed: Part?, error: AXErrorKind? = nil) {
+        self.failed = failed
+        self.error = error
+    }
+
+    public var isSatisfied: Bool { failed == nil }
+}
+
 /// Spec 5.4 steps 5, 8, 9 and 5.5 steps 3, 7: finds the Go To Folder sheet and its path field,
 /// and re-verifies them before every keystroke or write. Those checks treat anything
 /// unreadable as not satisfied (spec 5.0).
@@ -44,21 +66,36 @@ public enum GoToLocator {
         }
     }
 
-    /// Spec 5.4 step 9 and 5.5 step 3: the sheet is re-found, the field has `kAXFocused`, the
-    /// focused element is the field (`PathTextField` or same element) and, when given, the field
-    /// still holds `expectedValue`. Any missing or failed read → false.
+    /// Spec 5.4 steps 8–9 and 5.5 steps 3 and 5: the sheet is re-found, the field has
+    /// `kAXFocused`, the focused element is the field (same element, or a `PathTextField` of the
+    /// field's process) and, when given, the field still holds `expectedValue`. Any missing or
+    /// failed read → false.
     public static func fieldIsTarget<R: AXTreeReader>(reader: R, panel: R.Node, window: R.Node,
                                                       match: GoToMatch<R.Node>, expectedValue: String?) -> Bool {
+        targetCheck(reader: reader, panel: panel, window: window, match: match,
+                    expectedValue: expectedValue).isSatisfied
+    }
+
+    /// `fieldIsTarget` with the first part that failed.
+    public static func targetCheck<R: AXTreeReader>(reader: R, panel: R.Node, window: R.Node,
+                                                    match: GoToMatch<R.Node>, expectedValue: String?) -> TargetCheck {
+        var part = TargetCheck.Part.sheet
         do {
-            guard try stillPresent(reader, panel, window, match),
-                  try read(reader.isFocused(match.field)) == true,
-                  try focusIsOn(reader, match.field)
-            else { return false }
-            guard let expectedValue else { return true }
-            guard let value = try read(reader.value(match.field)) else { return false }
-            return FinderFolder.fieldValueMatches(value, path: expectedValue)
+            guard try stillPresent(reader, panel, window, match) else { return TargetCheck(failed: part) }
+            part = .fieldFocus
+            guard try read(reader.isFocused(match.field)) == true else { return TargetCheck(failed: part) }
+            part = .focusedElement
+            guard try focusIsOn(reader, match.field) else { return TargetCheck(failed: part) }
+            guard let expectedValue else { return .satisfied }
+            part = .value
+            guard let value = try read(reader.value(match.field)),
+                  FinderFolder.fieldValueMatches(value, path: expectedValue)
+            else { return TargetCheck(failed: part) }
+            return .satisfied
+        } catch let failure as ReadFailure {
+            return TargetCheck(failed: part, error: failure.kind)
         } catch {
-            return false
+            return TargetCheck(failed: part)
         }
     }
 
@@ -169,11 +206,17 @@ public enum GoToLocator {
         (info.role == AXNames.textField || info.role == AXNames.comboBox) && info.subrole != AXNames.searchField
     }
 
-    /// Spec 5.0 focused element: `PathTextField`, or the same element as `field`.
+    /// Spec 5.0 focused element: the same element as `field`, or a `PathTextField` owned by the
+    /// same process as `field` (another app's Go To field must not count). A pid that cannot be
+    /// read is not a match.
     private static func focusIsOn<R: AXTreeReader>(_ r: R, _ field: R.Node) throws -> Bool {
         guard let focused = try read(r.focusedElement()) else { return false }
         if r.isSame(focused, field) { return true }
-        return try info(r, focused).identifier == AXNames.pathTextField
+        guard try info(r, focused).identifier == AXNames.pathTextField,
+              let focusedPid = try read(r.pid(focused)),
+              let fieldPid = try read(r.pid(field))
+        else { return false }
+        return focusedPid == fieldPid
     }
 
     // MARK: - Reads

@@ -62,9 +62,14 @@ final class FinderJumper {
         } catch {
             let halt = error as? Halt ?? Halt.loud("\(error)")
             trace.note("ended: \(halt.reason)")
-            if halt.audible {
+            switch halt.report {
+            case .beepAndLog:
                 Feedback.beep()
                 log("finder-folder: \(halt.reason)")
+            case .log:
+                log("finder-folder: \(halt.reason)")
+            case .silent:
+                break
             }
         }
     }
@@ -86,7 +91,6 @@ final class FinderJumper {
         let match = try openGoTo(dialog, trace)
         try sendPath(path, dialog, match, trace)
         waitForSuggestions(path, dialog, match, trace)
-        try checkBeforeReturn(path, dialog, match)
         try pressReturn(path, dialog, match, trace)
     }
 
@@ -191,6 +195,7 @@ final class FinderJumper {
             found = open
             trace.note("Go To Folder already open: found before ⌘⇧G")
         } else {
+            trace.note("before ⌘⇧G: \(dialog.focusNote(field: nil))")
             guard let baseline = GoToLocator.sheetChildren(reader: dialog.reader, of: dialog.panel) else {
                 throw Halt.quiet("cannot read the panel's sheets for the baseline; no key sent")
             }
@@ -271,7 +276,15 @@ final class FinderJumper {
 
     /// Spec 5.5. Once `writeTemporary` has replaced the clipboard, the `defer` restores it on
     /// every way out; on success that is right after the field showed the path.
+    ///
+    /// Pastes only into a field that does not hold the path yet, so a later match can only come
+    /// from ⌘V and restoring at once is safe (5.5 step 5). A field that already holds it (Go To
+    /// keeps the last path used; a timed-out AX write can land late) needs no paste.
     private func paste(_ path: String, _ dialog: Dialog, _ match: GoToMatch<AXUIElement>, _ trace: Trace) throws {
+        if case .value(let text) = dialog.reader.value(match.field), FinderFolder.fieldValueMatches(text, path: path) {
+            trace.note("paste: field already holds the path; nothing to paste")
+            return
+        }
         // 1. Read permission; the clipboard is not touched when denied.
         if PasteboardBackup.isReadDenied() {
             Feedback.noticeOnce(.pasteboardDenied)
@@ -295,12 +308,21 @@ final class FinderJumper {
             trace.note("paste: clipboard \(restored ? "restored" : "not restored")")
         }
         // 5. The app must answer, the focus must still be on the field, then ⌘A ⌘V back to back.
-        if case .failed(let kind) = dialog.reader.value(match.field) {
+        switch dialog.reader.value(match.field) {
+        case .failed(let kind):
             throw Halt.loud("the app did not answer before pasting (\(kind))")
+        case .value(let text) where FinderFolder.fieldValueMatches(text, path: path):
+            trace.note("paste: field already holds the path (late write?); nothing pasted")
+            return
+        default:
+            break
         }
-        guard dialog.isFrontmost(), dialog.isTarget(match, value: nil) else {
-            throw Halt.quiet("focus check before ⌘A failed; nothing pasted")
+        trace.note("before ⌘A ⌘V: \(dialog.focusNote(field: match.field))")
+        let focusCheck = dialog.targetCheck(match, value: nil)
+        guard focusCheck.isSatisfied else {
+            throw Halt.quiet("focus check before ⌘A failed (\(describe(focusCheck))); nothing pasted")
         }
+        guard dialog.isFrontmost() else { throw Halt.quiet("frontmost app changed before ⌘A; nothing pasted") }
         EventSynthesis.postChord(JumpKeys.selectAll, source: source)
         EventSynthesis.postChord(JumpKeys.paste, source: source)
         trace.note("paste: sent ⌘A ⌘V")
@@ -346,29 +368,32 @@ final class FinderJumper {
         Thread.sleep(forTimeInterval: FinderFolderTuning.preReturnDelay)
     }
 
-    /// Spec 5.4 step 8: still frontmost, the field focused and still holding the path.
-    private func checkBeforeReturn(_ path: String, _ dialog: Dialog, _ match: GoToMatch<AXUIElement>) throws {
-        guard dialog.isFrontmost() else { throw Halt.quiet("frontmost app changed before Return") }
-        guard case .value(true) = dialog.reader.isFocused(match.field) else {
-            throw Halt.quiet("the path field is not focused, or unreadable, before Return")
-        }
-        guard case .value(let text) = dialog.reader.value(match.field),
-              FinderFolder.fieldValueMatches(text, path: path) else {
-            throw Halt.quiet("the path field does not hold the path, or is unreadable, before Return")
-        }
+    /// Spec 5.4 step 8: the full pre-key check the second Return also uses (the sheet is
+    /// re-found, the field is focused and is the focused element, and holds the path), then the
+    /// frontmost pid last. A failure is always logged, naming the part, without a beep.
+    private func checkBeforeReturn(_ path: String, _ dialog: Dialog, _ match: GoToMatch<AXUIElement>,
+                                   _ trace: Trace) throws {
+        trace.note("before Return: \(dialog.focusNote(field: match.field))")
+        let check = dialog.targetCheck(match, value: path)
+        guard check.isSatisfied else { throw Halt.logged("no Return: \(describe(check))") }
+        guard dialog.isFrontmost() else { throw Halt.logged("no Return: the frontmost app changed") }
     }
 
-    /// Spec 5.4 step 9: Return, then wait for the sheet to close. A second Return only after the
-    /// full re-check; failing that, AXPress the sheet's close button.
+    /// Spec 5.4 steps 8–9: the step 8 check right before Return, then wait for the sheet to
+    /// close. A second Return only after the full re-check; failing that, AXPress the sheet's
+    /// close button.
     private func pressReturn(_ path: String, _ dialog: Dialog, _ match: GoToMatch<AXUIElement>,
                              _ trace: Trace) throws {
+        try checkBeforeReturn(path, dialog, match, trace)
         EventSynthesis.postChord(JumpKeys.enter, source: source)
         trace.note("sent Return")
         if waitForClose(dialog, match) {
             trace.note("Go To Folder closed")
             return
         }
-        if dialog.isFrontmost(), dialog.isTarget(match, value: path) {
+        trace.note("before the second Return: \(dialog.focusNote(field: match.field))")
+        let recheck = dialog.targetCheck(match, value: path)
+        if recheck.isSatisfied, dialog.isFrontmost() {
             EventSynthesis.postChord(JumpKeys.enter, source: source)
             trace.note("not closed yet; re-check passed, sent Return once more")
             if waitForClose(dialog, match) {
@@ -376,7 +401,8 @@ final class FinderJumper {
                 return
             }
         } else {
-            trace.note("not closed yet; re-check failed, no second Return")
+            let why = recheck.isSatisfied ? "the frontmost app changed" : describe(recheck)
+            trace.note("not closed yet; re-check failed (\(why)), no second Return")
         }
         guard let button = GoToLocator.closeButton(reader: dialog.reader, sheet: match.sheet) else {
             throw Halt.loud("Go to Folder did not close and has no close button; no key sent")
@@ -462,19 +488,52 @@ private struct Dialog {
     /// The sheet is re-found, the field has kAXFocused and is the focused element, and (when
     /// given) it holds `value`.
     func isTarget(_ match: GoToMatch<AXUIElement>, value: String?) -> Bool {
-        GoToLocator.fieldIsTarget(reader: reader, panel: panel, window: window, match: match,
-                                  expectedValue: value)
+        targetCheck(match, value: value).isSatisfied
+    }
+
+    /// `isTarget`, naming the part that failed.
+    func targetCheck(_ match: GoToMatch<AXUIElement>, value: String?) -> TargetCheck {
+        GoToLocator.targetCheck(reader: reader, panel: panel, window: window, match: match,
+                                expectedValue: value)
+    }
+
+    /// For `--debug` (calibration, spec 5.0): the focused element as the pre-key checks read it,
+    /// its pid and identifier, and whether it is CFEqual to `field`. Only call it inside a trace note.
+    func focusNote(field: AXUIElement?) -> String {
+        let focused: AXUIElement
+        switch reader.focusedElement() {
+        case .value(let element): focused = element
+        case .missing: return "focused element missing"
+        case .failed(let kind): return "focused element unreadable (\(kind))"
+        }
+        let owner: String
+        switch reader.pid(focused) {
+        case .value(let value): owner = "\(value)"
+        case .missing: owner = "missing"
+        case .failed(let kind): owner = "unreadable (\(kind))"
+        }
+        let identifier: String
+        switch reader.info(focused) {
+        case .value(let info): identifier = info.identifier ?? "none"
+        case .missing: identifier = "missing"
+        case .failed(let kind): identifier = "unreadable (\(kind))"
+        }
+        let same = field.map { "\(CFEqual(focused, $0))" } ?? "n/a"
+        return "focused element pid \(owner) (task \(pid)), id \(identifier), CFEqual to the field \(same)"
     }
 }
 
-/// Ends a job early. An audible end beeps and is always logged (spec: "提示音、日志"); a quiet
-/// one is silent and only traced under `--debug`.
+/// Ends a job early. A loud end beeps and is always logged (spec: "提示音、日志"); a logged one
+/// is always logged without a beep (spec 5.4 step 8: "日志"); a quiet one is silent and only
+/// traced under `--debug`.
 private struct Halt: Error {
+    enum Report { case beepAndLog, log, silent }
     let reason: String
-    let audible: Bool
+    let report: Report
 
-    static func loud(_ reason: String) -> Halt { Halt(reason: reason, audible: true) }
-    static func quiet(_ reason: String) -> Halt { Halt(reason: reason, audible: false) }
+    static func loud(_ reason: String) -> Halt { Halt(reason: reason, report: .beepAndLog) }
+    static func logged(_ reason: String) -> Halt { Halt(reason: reason, report: .log) }
+    static func quiet(_ reason: String) -> Halt { Halt(reason: reason, report: .silent) }
 }
 
 /// `--debug` lines of one job, stamped with the milliseconds since it started.
@@ -521,6 +580,19 @@ private func fieldRule(_ field: AXUIElement, _ reader: AXElementReader) -> Strin
         return "PathTextField"
     }
     return "lone-text-field fallback"
+}
+
+/// The part of the pre-key check that failed, for the log.
+private func describe(_ check: TargetCheck) -> String {
+    let part: String
+    switch check.failed {
+    case nil: return "satisfied"
+    case .sheet?: part = "the Go To sheet is not found again"
+    case .fieldFocus?: part = "the path field does not have kAXFocused"
+    case .focusedElement?: part = "the focused element is not the path field"
+    case .value?: part = "the path field does not hold the path"
+    }
+    return check.error.map { "\(part) (read failed: \($0))" } ?? part
 }
 
 private func describe(_ outcome: Bool?) -> String {

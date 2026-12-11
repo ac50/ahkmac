@@ -14,6 +14,10 @@ final class FakeAXTree: AXTreeReader {
     var values: [Int: String] = [:]
     var focusedFlags: [Int: Bool] = [:]
     var selected: [Int: [Int]] = [:]
+    /// Owning process per node; a node not listed belongs to pid 1.
+    var pids: [Int: Int32] = [:]
+    /// Only the pid read of these nodes fails.
+    var failingPids: [Int: AXErrorKind] = [:]
     /// Every read on these nodes fails with the given kind (`.missing` reads as missing).
     var failing: [Int: AXErrorKind] = [:]
     var callCost: Double = 0
@@ -45,6 +49,13 @@ final class FakeAXTree: AXTreeReader {
     func selectedRows(_ node: Int) -> AXFetch<[Int]> { lookup(node, selected[node]) }
     func value(_ node: Int) -> AXFetch<String> { lookup(node, values[node]) }
     func isFocused(_ node: Int) -> AXFetch<Bool> { lookup(node, focusedFlags[node]) }
+    func pid(_ node: Int) -> AXFetch<Int32> {
+        if let kind = failingPids[node] {
+            tick()
+            return .failed(kind)
+        }
+        return lookup(node, pids[node] ?? 1)
+    }
     func isSame(_ a: Int, _ b: Int) -> Bool { a == b }
 
     private func tick() {

@@ -57,6 +57,10 @@ final class GoToLocatorTests: XCTestCase {
         GoToLocator.fieldIsTarget(reader: t, panel: 2, window: 1, match: m, expectedValue: expected)
     }
 
+    private func check(_ t: FakeAXTree, _ m: GoToMatch<Int>, _ expected: String?) -> TargetCheck {
+        GoToLocator.targetCheck(reader: t, panel: 2, window: 1, match: m, expectedValue: expected)
+    }
+
     private func isClosed(_ t: FakeAXTree, _ m: GoToMatch<Int>) -> Bool? {
         GoToLocator.isClosed(reader: t, panel: 2, window: 1, match: m)
     }
@@ -285,6 +289,87 @@ final class GoToLocatorTests: XCTestCase {
         t = readyTree()
         t.failing[2] = .timeout   // re-find unreadable
         XCTAssertFalse(isTarget(t, goTo, "/a/b/"))
+    }
+
+    func testPathTextFieldOfAnotherProcessIsNotTheTarget() {
+        // E.g. Finder's own Go To field, focused after ⌘Tab: identifier alone is not enough.
+        var t = readyTree()
+        t.add(14, role: AXNames.textField, identifier: AXNames.pathTextField)
+        t.pids[14] = 2
+        t.focusedEl = .value(14)
+        XCTAssertFalse(isTarget(t, goTo, "/a/b/"))
+        XCTAssertEqual(check(t, goTo, "/a/b/"), TargetCheck(failed: .focusedElement))
+
+        t = readyTree()   // the field itself is matched by element, not by pid
+        t.pids[6] = 7
+        XCTAssertTrue(isTarget(t, goTo, "/a/b/"))
+
+        t = readyTree()   // a PathTextField of the field's own process still counts
+        t.add(14, role: AXNames.textField, identifier: AXNames.pathTextField)
+        t.pids[14] = 7
+        t.pids[6] = 7
+        t.focusedEl = .value(14)
+        XCTAssertTrue(isTarget(t, goTo, "/a/b/"))
+    }
+
+    func testUnreadablePidIsNotTheTarget() {
+        let t = readyTree()
+        t.add(14, role: AXNames.textField, identifier: AXNames.pathTextField)
+        t.focusedEl = .value(14)
+        t.failing[14] = .failure(AXErrorCodes.failure)   // info fails first: unreadable focus
+        XCTAssertFalse(isTarget(t, goTo, "/a/b/"))
+        XCTAssertEqual(check(t, goTo, "/a/b/"),
+                       TargetCheck(failed: .focusedElement, error: .failure(AXErrorCodes.failure)))
+
+        let u = readyTree()   // only the pid read fails
+        u.add(14, role: AXNames.textField, identifier: AXNames.pathTextField)
+        u.focusedEl = .value(14)
+        u.failingPids[14] = .failure(AXErrorCodes.failure)
+        XCTAssertFalse(isTarget(u, goTo, "/a/b/"))
+        XCTAssertEqual(check(u, goTo, "/a/b/"),
+                       TargetCheck(failed: .focusedElement, error: .failure(AXErrorCodes.failure)))
+
+        let v = readyTree()   // the field's own pid unreadable
+        v.add(14, role: AXNames.textField, identifier: AXNames.pathTextField)
+        v.focusedEl = .value(14)
+        v.failingPids[6] = .timeout
+        XCTAssertFalse(isTarget(v, goTo, "/a/b/"))
+    }
+
+    func testTargetCheckNamesTheFailedPart() {
+        XCTAssertEqual(check(readyTree(), goTo, "/a/b/"), .satisfied)
+        XCTAssertEqual(check(readyTree(), goTo, nil), .satisfied)
+
+        var t = readyTree()
+        t.childrenOf[2] = [3]
+        XCTAssertEqual(check(t, goTo, "/a/b/"), TargetCheck(failed: .sheet))
+
+        t = readyTree()
+        t.failing[2] = .timeout
+        XCTAssertEqual(check(t, goTo, "/a/b/"), TargetCheck(failed: .sheet, error: .timeout))
+
+        t = readyTree()
+        t.focusedFlags[6] = false
+        XCTAssertEqual(check(t, goTo, "/a/b/"), TargetCheck(failed: .fieldFocus))
+
+        t = readyTree()
+        t.failing[6] = .timeout
+        XCTAssertEqual(check(t, goTo, "/a/b/"), TargetCheck(failed: .fieldFocus, error: .timeout))
+
+        t = readyTree()
+        t.focusedEl = .value(3)
+        XCTAssertEqual(check(t, goTo, "/a/b/"), TargetCheck(failed: .focusedElement))
+
+        t = readyTree()
+        t.focusedEl = .failed(.timeout)
+        XCTAssertEqual(check(t, goTo, "/a/b/"), TargetCheck(failed: .focusedElement, error: .timeout))
+
+        t = readyTree()
+        XCTAssertEqual(check(t, goTo, "/x/"), TargetCheck(failed: .value))
+
+        t = readyTree()
+        t.values[6] = nil
+        XCTAssertEqual(check(t, goTo, "/a/b/"), TargetCheck(failed: .value))
     }
 
     func testFieldIsTargetReFindsAnyGoToSheet() {

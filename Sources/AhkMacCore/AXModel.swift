@@ -71,6 +71,8 @@ public protocol AXTreeReader {
     func selectedRows(_ node: Node) -> AXFetch<[Node]>
     func value(_ node: Node) -> AXFetch<String>
     func isFocused(_ node: Node) -> AXFetch<Bool>
+    /// The process that owns `node`; a bridged open/save panel element reports the host pid (spec 5.0).
+    func pid(_ node: Node) -> AXFetch<Int32>
     func isSame(_ a: Node, _ b: Node) -> Bool
 }
 

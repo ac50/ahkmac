@@ -74,7 +74,7 @@ private struct DumpWalk {
     }
 
     mutating func run(_ root: AXUIElement) {
-        emit("dump \(label) (pid \(reader.pid)) begin")
+        emit("dump \(label) (pid \(reader.pid as pid_t)) begin")
         visit(root, depth: 0, inValues: false)
         let ms = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
         emit("dump \(label) end: \(nodes) nodes, \(ms) ms" + (stop.map { ", truncated: \($0)" } ?? ""))
