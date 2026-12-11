@@ -151,6 +151,23 @@ final class GoToLocatorTests: XCTestCase {
         XCTAssertNil(locate(t, baseline: [3], fallback: true))
     }
 
+    func testFallbackNameFieldCountsTowardsUniqueness() {
+        // Rule 3 counts the name field: name field + one plain field = two candidates → rule 4 reject.
+        let t = newSheetTree()
+        t.add(8, role: AXNames.textField, identifier: AXNames.saveAsNameTextField, parent: 7)
+        t.add(9, role: AXNames.textField, parent: 7)
+        XCTAssertNil(locate(t, baseline: [3], fallback: true))
+        let u = newSheetTree()   // same, plain field first
+        u.add(9, role: AXNames.textField, parent: 7)
+        u.add(8, role: AXNames.textField, identifier: AXNames.saveAsNameTextField, parent: 7)
+        XCTAssertNil(locate(u, baseline: [3], fallback: true))
+        let v = baseTree()   // same rule inside an identified sheet
+        v.add(5, role: AXNames.sheet, identifier: AXNames.goToWindow, parent: 2)
+        v.add(6, role: AXNames.textField, identifier: AXNames.saveAsNameTextField, parent: 5)
+        v.add(8, role: AXNames.comboBox, parent: 5)
+        XCTAssertNil(locate(v, baseline: nil, fallback: true))
+    }
+
     func testFallbackRejectsTwoTextFields() {
         let t = newSheetTree()
         t.add(8, role: AXNames.textField, parent: 7)

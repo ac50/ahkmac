@@ -154,19 +154,19 @@ public enum GoToLocator {
 
     /// Spec 5.4 step 5.5, in order: ① `saveAsNameTextField` never; ② `PathTextField`, any
     /// role/subrole; ③ with `allowFallback`, the only AXTextField/AXComboBox that is not a search
-    /// field; ④ nothing else. Only the sheet's own subtree is searched.
+    /// field (the name field counts towards "only", and is still never accepted); ④ nothing else.
+    /// Only the sheet's own subtree is searched.
     private static func pathField<R: AXTreeReader>(_ r: R, in sheet: R.Node, allowFallback: Bool) throws -> R.Node? {
         let found = try walk(r, below: sheet, stopAt: { $0.identifier == AXNames.pathTextField })
         if let hit = found.hit { return hit }
         guard allowFallback else { return nil }
         let plain = found.visited.filter { isPlainTextField($0.info) }
-        return plain.count == 1 ? plain[0].node : nil
+        guard plain.count == 1, plain[0].info.identifier != AXNames.saveAsNameTextField else { return nil }
+        return plain[0].node
     }
 
     private static func isPlainTextField(_ info: AXNodeInfo) -> Bool {
-        (info.role == AXNames.textField || info.role == AXNames.comboBox)
-            && info.subrole != AXNames.searchField
-            && info.identifier != AXNames.saveAsNameTextField
+        (info.role == AXNames.textField || info.role == AXNames.comboBox) && info.subrole != AXNames.searchField
     }
 
     /// Spec 5.0 focused element: `PathTextField`, or the same element as `field`.
