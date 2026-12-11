@@ -6,13 +6,15 @@ import Foundation
 
 let version = "0.5.0"
 let usage = """
-usage: ahkmac [--check] [--apps] [--help] [--version] [config-path]
+usage: ahkmac [--check] [--apps] [--debug] [--jump-method=ax|paste] [--help] [--version] [config-path]
 
 AutoHotkey-style key remapper and text expander for macOS.
 Default config path: ~/.config/ahkmac.conf
 
   --check    parse the config and exit without starting the event tap
   --apps     list running GUI apps with their bundle IDs
+  --debug    log finder-folder probing and jumps to stderr
+  --jump-method=ax|paste  force how finder-folder sends the path (default: ax, paste as fallback)
 
 Send SIGHUP to reload the config while running.
 """
@@ -34,7 +36,19 @@ func fail(_ message: String) -> Never {
     exit(1)
 }
 
-var arguments = Array(CommandLine.arguments.dropFirst())
+let parsedFlags: (flags: RuntimeFlags, rest: [String])
+do {
+    parsedFlags = try FinderFolder.extractFlags(Array(CommandLine.arguments.dropFirst()))
+} catch let error as FlagError {
+    fail("\(error.message)\n\(usage)")
+} catch {
+    fail("\(error)\n\(usage)")
+}
+let flags = parsedFlags.flags
+Debug.enabled = flags.debug
+Debug.log("finder-folder jump method: \(flags.jumpMethod.rawValue)")
+
+var arguments = parsedFlags.rest
 if arguments.contains("--help") { print(usage); exit(0) }
 if arguments.contains("--version") { print("ahkmac \(version)"); exit(0) }
 if arguments.contains("--apps") {
@@ -96,6 +110,7 @@ if !AXIsProcessTrustedWithOptions([promptKey: true] as CFDictionary) {
     }
     while !AXIsProcessTrusted() { sleep(2) }
 }
+AXWrite.setGlobalTimeout(FinderFolderTuning.axTimeout)
 
 let remapper = Remapper(config: config, configPath: configPath,
                         frontmostBundleID: { NSWorkspace.shared.frontmostApplication?.bundleIdentifier })
