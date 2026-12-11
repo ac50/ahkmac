@@ -113,7 +113,12 @@ if !AXIsProcessTrustedWithOptions([promptKey: true] as CFDictionary) {
 AXWrite.setGlobalTimeout(FinderFolderTuning.axTimeout)
 
 let remapper = Remapper(config: config, configPath: configPath,
-                        frontmostBundleID: { NSWorkspace.shared.frontmostApplication?.bundleIdentifier })
+                        frontmostApp: {
+                            NSWorkspace.shared.frontmostApplication.map {
+                                (pid: $0.processIdentifier, bundleID: $0.bundleIdentifier)
+                            }
+                        },
+                        jumpMethod: flags.jumpMethod)
 
 let eventMask: CGEventMask =
     (1 << CGEventType.keyDown.rawValue) |

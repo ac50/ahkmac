@@ -34,6 +34,15 @@ enum Debug {
         }
     }
 
+    /// Role, subrole, identifier and the clipped title of one node, as the dumps show it.
+    static func summary(_ info: AXNodeInfo) -> String {
+        var parts = [info.role ?? "-"]
+        if let subrole = info.subrole { parts.append("subrole=\(subrole)") }
+        if let identifier = info.identifier { parts.append("id=\(identifier)") }
+        if let title = info.title { parts.append("title=\(clip(title, FinderFolderTuning.dumpTitleChars))") }
+        return parts.joined(separator: " ")
+    }
+
     /// Sets the flag and returns its previous value.
     private static func setBusy(_ value: Bool) -> Bool {
         busyLock.lock()
@@ -77,13 +86,7 @@ private struct DumpWalk {
         if ProcessInfo.processInfo.systemUptime - start > FinderFolderTuning.dumpBudget { stop = "time budget"; return }
         nodes += 1
         let withValues = inValues || (valuesUnder.map { reader.isSame($0, node) } ?? false)
-        var line = describe(reader.info(node), "info") { info in
-            var parts = [info.role ?? "-"]
-            if let subrole = info.subrole { parts.append("subrole=\(subrole)") }
-            if let identifier = info.identifier { parts.append("id=\(identifier)") }
-            if let title = info.title { parts.append("title=\(clip(title, FinderFolderTuning.dumpTitleChars))") }
-            return parts.joined(separator: " ")
-        }
+        var line = describe(reader.info(node), "info", Debug.summary)
         if withValues && stop == nil {
             line += " " + describe(reader.value(node), "value") { "value=\(clip($0, FinderFolderTuning.dumpValueChars))" }
         }

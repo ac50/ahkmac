@@ -1,4 +1,5 @@
 import AhkMacCore
+import ApplicationServices
 import CoreGraphics
 import Foundation
 
@@ -19,18 +20,27 @@ final class Remapper {
     /// same rewrite even if the modifiers were already released.
     private var activeRewrites: [UInt16: Chord] = [:]
     private let eventSource = CGEventSource(stateID: .hidSystemState)
-    private let frontmostBundleID: () -> String?
+    private let frontmostApp: () -> (pid: pid_t, bundleID: String?)?
     private var macros: [MacroDef]
     private let macroRunner: MacroRunner
     private var macroHeldKeys: Set<UInt16> = []
+    private let jumpMethod: JumpMethod
+    /// finder-folder decisions and in-flight jumps (spec 5.1, 5.3). Main thread only; kept on reload.
+    private var gate = FinderFolderGate()
+    /// Shares the action queue with macros (spec 5.3). Kept on reload.
+    private lazy var jumper: FinderJumper = FinderJumper(
+        queue: macroRunner.queue, source: eventSource, method: jumpMethod,
+        onFinished: { [weak self] pid, jobID, ok in self?.jobFinished(pid: pid, jobID: jobID, succeeded: ok) })
 
-    init(config: Config, configPath: String, frontmostBundleID: @escaping () -> String?) {
+    init(config: Config, configPath: String,
+         frontmostApp: @escaping () -> (pid: pid_t, bundleID: String?)?, jumpMethod: JumpMethod) {
         self.configPath = configPath
         self.resolver = KeymapResolver(rules: config.keymaps)
         self.engine = HotstringEngine(rules: config.hotstrings)
-        self.frontmostBundleID = frontmostBundleID
+        self.frontmostApp = frontmostApp
         self.macros = config.macros
         self.macroRunner = MacroRunner(source: eventSource)
+        self.jumpMethod = jumpMethod
     }
 
     func reload() {
@@ -78,7 +88,8 @@ final class Remapper {
     private func handleKeyDown(_ event: CGEvent) -> Unmanaged<CGEvent>? {
         let keyCode = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
         let pressed = Modifiers(flags: event.flags)
-        let app = frontmostBundleID()
+        let front = frontmostApp()
+        let app = front?.bundleID
         engine.setActiveApp(app)
 
         if let rule = resolver.resolve(keyCode: keyCode, pressed: pressed, app: app) {
@@ -98,8 +109,7 @@ final class Remapper {
                 macroRunner.run(macros[index])
                 return nil
             case .finderFolder:
-                // Task 11 接线前占位:原样放行
-                return Unmanaged.passUnretained(event)
+                return handleFinderFolder(event, keyCode: keyCode, front: front)
             }
         }
         if event.getIntegerValueField(.keyboardEventAutorepeat) != 0, macroHeldKeys.contains(keyCode) {
@@ -136,6 +146,101 @@ final class Remapper {
         }
         post(firing, originalEvent: event)
         return nil // suppress the event that completed the trigger
+    }
+
+    // MARK: - finder-folder
+
+    /// Spec 5.1, synchronously in the callback. A swallowed press is handled like a macro key:
+    /// its keyCode joins `macroHeldKeys`, so its keyUp and autorepeats are swallowed as well.
+    private func handleFinderFolder(_ event: CGEvent, keyCode: UInt16,
+                                    front: (pid: pid_t, bundleID: String?)?) -> Unmanaged<CGEvent>? {
+        let now = ProcessInfo.processInfo.systemUptime
+        for pid in gate.expire(now: now) {
+            log("finder-folder: the jump for pid \(pid) did not report within "
+                + "\(Int(FinderFolderTuning.watchdog)) s; its entry was cleared")
+        }
+        let isAutorepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+        let keyHeldSwallowed = macroHeldKeys.contains(keyCode)
+        guard let front else {
+            // Nothing to probe. An autorepeat of a swallowed press stays swallowed (spec 5.1 step 1).
+            if !isAutorepeat { Debug.log("finder-folder press: no frontmost app, passed through") }
+            return isAutorepeat && keyHeldSwallowed ? nil : Unmanaged.passUnretained(event)
+        }
+        let decision = gate.onKeyDown(isAutorepeat: isAutorepeat, keyHeldSwallowed: keyHeldSwallowed,
+                                      frontIsFinder: front.bundleID == "com.apple.finder",
+                                      pid: front.pid, now: now)
+        if !isAutorepeat {
+            Debug.log("finder-folder press: \(front.bundleID ?? "no bundle ID") (pid \(front.pid)), gate \(decision)")
+        }
+        switch decision {
+        case .passThrough: return Unmanaged.passUnretained(event)
+        case .swallow: return nil
+        case .swallowAndCount: return swallowHeld(keyCode)
+        case .probe: break
+        }
+
+        let outcome = DialogProbe.run(reader: AXElementReader(pid: front.pid),
+                                      now: { ProcessInfo.processInfo.systemUptime },
+                                      budget: FinderFolderTuning.probeBudget,
+                                      osMajor: ProcessInfo.processInfo.operatingSystemVersion.majorVersion,
+                                      identifierOnlyFromMajor: FinderFolderTuning.identifierOnlyFromMajor)
+        let probed = ProcessInfo.processInfo.systemUptime
+        let action = gate.onProbeResult(isDialog: outcome.isDialog, pid: front.pid, now: probed)
+        Debug.log(Self.probeSummary(outcome, milliseconds: Int((probed - now) * 1000), action: action))
+        if let window = outcome.window {
+            Debug.dump(pid: front.pid, root: window, label: "press", valuesUnder: nil)
+        }
+        switch action {
+        case .passThrough:
+            return Unmanaged.passUnretained(event)
+        case .countOnExisting:
+            return swallowHeld(keyCode)
+        case .startJob(let jobID):
+            jumper.enqueue(JumpJob(pid: front.pid, jobID: jobID, step: 1, isFollowUp: false,
+                                   pressCandidate: outcome.candidate))
+            return swallowHeld(keyCode)
+        }
+    }
+
+    /// Swallows a press the way a macro key is swallowed (spec 5.1 step 6).
+    private func swallowHeld(_ keyCode: UInt16) -> Unmanaged<CGEvent>? {
+        engine.reset()
+        macroHeldKeys.insert(keyCode)
+        return nil
+    }
+
+    /// Spec 5.3: a jump's report. Only a successful jump with extra presses gets a follow-up;
+    /// otherwise the entry and its extra presses are dropped.
+    private func jobFinished(pid: pid_t, jobID: Int, succeeded: Bool) {
+        dispatchPrecondition(condition: .onQueue(.main))
+        let extra = gate.entries[pid].flatMap { $0.jobID == jobID ? $0.extra : nil }
+        guard let followUp = gate.onJobFinished(pid: pid, jobID: jobID, succeeded: succeeded,
+                                                now: ProcessInfo.processInfo.systemUptime) else {
+            Debug.log("finder-folder: jump \(jobID) \(succeeded ? "succeeded" : "failed"); "
+                + (extra.map { "entry cleared, \($0) extra press(es) dropped" }
+                   ?? "no matching entry (cleared by the watchdog?), ignored"))
+            return
+        }
+        Debug.log("finder-folder: jump \(jobID) succeeded; follow-up jump \(followUp.jobID), step \(followUp.step)")
+        jumper.enqueue(JumpJob(pid: pid, jobID: followUp.jobID, step: followUp.step, isFollowUp: true,
+                               pressCandidate: nil))
+    }
+
+    /// The `--debug` line of one probe at a press (spec 7.1).
+    private static func probeSummary(_ outcome: ProbeOutcome<AXUIElement>, milliseconds: Int,
+                                     action: FinderFolderGate.ProbeAction) -> String {
+        let result: String
+        switch outcome.reason {
+        case .dialog(let match): result = "dialog, matchedBy \(match.rawValue)"
+        case .notDialog: result = "not a dialog"
+        case .timedOut: result = "AX timeout"
+        case .budgetExceeded: result = "probe budget exceeded"
+        case .failed(let code): result = "AX error \(code)"
+        }
+        let window = outcome.windowInfo.map(Debug.summary) ?? "none"
+        let candidate = outcome.candidateInfo.map(Debug.summary) ?? "none"
+        return "finder-folder probe: \(result), \(outcome.calls) AX call(s), \(milliseconds) ms; "
+            + "W [\(window)], candidate [\(candidate)], goToAlreadyOpen \(outcome.goToAlreadyOpen); \(action)"
     }
 
     private func typedCharacter(of event: CGEvent) -> Character? {
