@@ -108,32 +108,37 @@ public enum FinderOrder {
         // Positions in `rows`; `rows` is in AppleScript order.
         var used = Set<Int>()
         var barsTaken = Set<Int>()
-        var visible: [Int] = []
-        var background: [Int] = []
-        var notes: [String] = []
+        var slots: [Slot] = []
 
+        // Rule 1 for every window before any background (windows may share a frame): bar and
+        // visible tab by id, front to back; then by title for windows still without one.
         for v in screen {
             let barIndex = pickBar(for: v, rows: rows, tabBars: tabBars, taken: barsTaken)
             if let b = barIndex { barsTaken.insert(b) }
-            let bar = barIndex.map { tabBars[$0] }
-
-            var r0 = rows.indices.first(where: { !used.contains($0) && rows[$0].id == v.number })
-            var how = r0 == nil ? "none" : "id"
-            if r0 == nil, let want = bar.flatMap(visibleTitle).map(normalize) {
-                let hits = rows.indices.filter {
-                    !used.contains($0) && groupMatch(rows[$0].bounds, v.frame) && normalize(rows[$0].name) == want
-                }
-                if hits.count == 1 {
-                    r0 = hits[0]
-                    how = "title"
-                }
+            let r0 = rows.indices.first(where: { !used.contains($0) && rows[$0].id == v.number })
+            if let r = r0 { used.insert(r) }
+            slots.append(Slot(window: v, bar: barIndex.map { tabBars[$0] }, r0: r0, how: r0 == nil ? "none" : "id"))
+        }
+        for i in slots.indices where slots[i].r0 == nil {
+            guard let want = slots[i].bar.flatMap(visibleTitle).map(normalize) else { continue }
+            let frame = slots[i].window.frame
+            let hits = rows.indices.filter {
+                !used.contains($0) && groupMatch(rows[$0].bounds, frame) && normalize(rows[$0].name) == want
             }
-
-            let group = rows.indices.filter { $0 != r0 && !used.contains($0) && groupMatch(rows[$0].bounds, v.frame) }
-            if let r = r0 {
-                used.insert(r)
-                visible.append(r)
+            if hits.count == 1 {
+                slots[i].r0 = hits[0]
+                slots[i].how = "title"
+                used.insert(hits[0])
             }
+        }
+        let visible = slots.compactMap { $0.r0 }
+
+        // Rule 2: each window's background tabs from the rows still unused, front to back.
+        var background: [Int] = []
+        var notes: [String] = []
+        for slot in slots {
+            let v = slot.window, bar = slot.bar, r0 = slot.r0
+            let group = rows.indices.filter { !used.contains($0) && groupMatch(rows[$0].bounds, v.frame) }
             used.formUnion(group)
 
             var remaining = group
@@ -148,7 +153,7 @@ public enum FinderOrder {
             background += remaining
 
             let visibleNote = r0.map { " (#\(rows[$0].index) \"\(rows[$0].name)\")" } ?? ""
-            notes.append("window \(v.number): visible by \(how)\(visibleNote), tab bar \(describe(bar)), "
+            notes.append("window \(v.number): visible by \(slot.how)\(visibleNote), tab bar \(describe(bar)), "
                          + "group \(group.count), unmatched background \(remaining.count)")
         }
 
@@ -165,6 +170,14 @@ public enum FinderOrder {
     }
 
     // MARK: - Helpers
+
+    /// One on-screen window while ordering: its tab bar and visible row (position in `rows`).
+    private struct Slot {
+        let window: ScreenWindow
+        let bar: TabBar?
+        var r0: Int?
+        var how: String
+    }
 
     private static func trimmed(_ s: String) -> String {
         s.trimmingCharacters(in: .whitespacesAndNewlines)

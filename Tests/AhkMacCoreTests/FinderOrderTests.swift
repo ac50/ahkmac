@@ -85,6 +85,21 @@ final class FinderOrderTests: XCTestCase {
         XCTAssertEqual(r.paths, ["/p1/", "/q2/", "/p2/", "/q1/"])
     }
 
+    func testSharedFrameWindowsVisibleTabsFirst() {
+        // Both windows at F (maximized): W1 shows p1 (bg p2), W2 shows q2 (bg q1).
+        let rows = [row(1, 201, F, "q1", "/q1/"), row(2, 102, F, "p2", "/p2/"),
+                    row(3, 202, F, "q2", "/q2/"), row(4, 101, F, "p1", "/p1/")]
+        let screen = [ScreenWindow(number: 101, frame: F), ScreenWindow(number: 202, frame: F)]
+        let r = FinderOrder.order(rows: rows, screen: screen,
+                                  tabBars: [bar(F, ["q1", "q2"], selected: 1), bar(F, ["p1", "p2"], selected: 0)])
+        XCTAssertEqual(r.paths, ["/p1/", "/q2/", "/p2/", "/q1/"])
+        // Same, visible tabs found by title (no id matches the window numbers).
+        let noIds = rows.map { row($0.index, nil, $0.bounds, $0.name, $0.path) }
+        let t = FinderOrder.order(rows: noIds, screen: screen,
+                                  tabBars: [bar(F, ["p1", "p2"], selected: 0), bar(F, ["q1", "q2"], selected: 1)])
+        XCTAssertEqual(t.paths, ["/p1/", "/q2/", "/p2/", "/q1/"])
+    }
+
     func testNoTabBarsBackgroundInAppleScriptOrder() {
         let r = FinderOrder.order(rows: twoWindowRows, screen: twoWindowScreen, tabBars: [])
         XCTAssertEqual(r.paths, ["/p1/", "/q2/", "/p2/", "/q1/"])
