@@ -54,7 +54,7 @@ final class GoToLocatorTests: XCTestCase {
     }
 
     private func isTarget(_ t: FakeAXTree, _ m: GoToMatch<Int>, _ expected: String?) -> Bool {
-        GoToLocator.fieldIsTarget(reader: t, panel: 2, window: 1, match: m, expectedValue: expected)
+        GoToLocator.targetCheck(reader: t, panel: 2, window: 1, match: m, expectedValue: expected).isSatisfied
     }
 
     private func check(_ t: FakeAXTree, _ m: GoToMatch<Int>, _ expected: String?) -> TargetCheck {
@@ -62,7 +62,7 @@ final class GoToLocatorTests: XCTestCase {
     }
 
     private func isClosed(_ t: FakeAXTree, _ m: GoToMatch<Int>) -> Bool? {
-        GoToLocator.isClosed(reader: t, panel: 2, window: 1, match: m)
+        GoToLocator.closeCheck(reader: t, panel: 2, window: 1, match: m).closed
     }
 
     private func closeCheck(_ t: FakeAXTree, _ m: GoToMatch<Int>) -> CloseCheck {
@@ -235,7 +235,7 @@ final class GoToLocatorTests: XCTestCase {
         XCTAssertNil(GoToLocator.sheetChildren(reader: u, of: 2))
     }
 
-    // MARK: - fieldIsTarget
+    // MARK: - targetCheck
 
     func testFieldIsTarget() {
         var t = readyTree()
@@ -409,7 +409,7 @@ final class GoToLocatorTests: XCTestCase {
         XCTAssertEqual(isClosed(t, m), true)
     }
 
-    // MARK: - isClosed
+    // MARK: - closeCheck
 
     func testIsClosed() {
         var t = goToTree()

@@ -62,7 +62,7 @@ public enum GoToLocator {
     /// Baseline for the structural fallback (spec 5.4 step 5.3): the panel's AXSheet children.
     /// nil on any call failure.
     public static func sheetChildren<R: AXTreeReader>(reader: R, of panel: R.Node) -> [R.Node]? {
-        try? (read(reader.children(panel)) ?? []).filter { try info(reader, $0).role == AXNames.sheet }
+        try? (reader.children(panel).get() ?? []).filter { try info(reader, $0).role == AXNames.sheet }
     }
 
     /// Spec 5.4 steps 5.4 and 5.5. Callers pass `allowFallback` only for a dialog matched by
@@ -83,30 +83,23 @@ public enum GoToLocator {
     /// Spec 5.4 steps 8–9 and 5.5 steps 3 and 5: the sheet is re-found, the field has
     /// `kAXFocused`, the focused element is the field (same element, or a `PathTextField` of the
     /// field's process) and, when given, the field still holds `expectedValue`. Any missing or
-    /// failed read → false.
-    public static func fieldIsTarget<R: AXTreeReader>(reader: R, panel: R.Node, window: R.Node,
-                                                      match: GoToMatch<R.Node>, expectedValue: String?) -> Bool {
-        targetCheck(reader: reader, panel: panel, window: window, match: match,
-                    expectedValue: expectedValue).isSatisfied
-    }
-
-    /// `fieldIsTarget` with the first part that failed.
+    /// failed read is not satisfied; the result names the first part that failed.
     public static func targetCheck<R: AXTreeReader>(reader: R, panel: R.Node, window: R.Node,
                                                     match: GoToMatch<R.Node>, expectedValue: String?) -> TargetCheck {
         var part = TargetCheck.Part.sheet
         do {
             guard try stillPresent(reader, panel, window, match) else { return TargetCheck(failed: part) }
             part = .fieldFocus
-            guard try read(reader.isFocused(match.field)) == true else { return TargetCheck(failed: part) }
+            guard try reader.isFocused(match.field).get() == true else { return TargetCheck(failed: part) }
             part = .focusedElement
             guard try focusIsOn(reader, match.field) else { return TargetCheck(failed: part) }
             guard let expectedValue else { return .satisfied }
             part = .value
-            guard let value = try read(reader.value(match.field)),
+            guard let value = try reader.value(match.field).get(),
                   FinderFolder.fieldValueMatches(value, path: expectedValue)
             else { return TargetCheck(failed: part) }
             return .satisfied
-        } catch let failure as ReadFailure {
+        } catch let failure as AXReadError {
             return TargetCheck(failed: part, error: failure.kind)
         } catch {
             return TargetCheck(failed: part)
@@ -114,21 +107,15 @@ public enum GoToLocator {
     }
 
     /// Spec 5.4 step 9 "closed": the sheet or field is gone (`kAXErrorInvalidUIElement`), or the
-    /// re-find no longer finds the sheet. nil = unknown (the re-find itself failed).
-    public static func isClosed<R: AXTreeReader>(reader: R, panel: R.Node, window: R.Node,
-                                                 match: GoToMatch<R.Node>) -> Bool? {
-        closeCheck(reader: reader, panel: panel, window: window, match: match).closed
-    }
-
-    /// `isClosed` with the old elements' read failure. Any other failure than `.gone` on the
-    /// old sheet or field (a timeout does not count as closed; a torn-down bridged element may
-    /// not report InvalidUIElement) leaves the answer to the re-find, which reads only live
-    /// elements.
+    /// re-find no longer finds the sheet; `closed` is nil when unknown (the re-find itself failed).
+    /// Any other failure than `.gone` on the old sheet or field (a timeout does not count as
+    /// closed; a torn-down bridged element may not report InvalidUIElement) leaves the answer to
+    /// the re-find, which reads only live elements.
     public static func closeCheck<R: AXTreeReader>(reader: R, panel: R.Node, window: R.Node,
                                                    match: GoToMatch<R.Node>) -> CloseCheck {
         var failures: [AXErrorKind] = []
         for node in [match.sheet, match.field] {
-            if case .failed(let kind) = reader.info(node), kind != .missing { failures.append(kind) }
+            if case .failed(let kind) = reader.info(node) { failures.append(kind) }
         }
         if failures.contains(.gone) { return CloseCheck(closed: true, oldElementError: .gone) }
         let present = try? stillPresent(reader, panel, window, match)
@@ -141,9 +128,9 @@ public enum GoToLocator {
         do {
             let isList: (AXNodeInfo) -> Bool = { $0.role == AXNames.table || $0.role == AXNames.outline }
             guard let list = try walk(reader, below: sheet, stopAt: isList).hit else { return .unknown }
-            guard let row = try read(reader.selectedRows(list))?.first else { return .noSelection }
+            guard let row = try reader.selectedRows(list).get()?.first else { return .noSelection }
             guard let text = try walk(reader, below: row, stopAt: { $0.role == AXNames.staticText }).hit,
-                  let value = try read(reader.value(text))
+                  let value = try reader.value(text).get()
             else { return .unknown }
             return .selected(value)
         } catch {
@@ -168,13 +155,13 @@ public enum GoToLocator {
     /// baseline, the first AXSheet child of the panel absent from the baseline.
     private static func findSheet<R: AXTreeReader>(_ r: R, _ panel: R.Node, _ window: R.Node, baseline: [R.Node]?,
                                                    allowFallback: Bool) throws -> (sheet: R.Node, byIdentifier: Bool)? {
-        if let focused = try read(r.focusedWindow()),
+        if let focused = try r.focusedWindow().get(),
            try info(r, focused).identifier == AXNames.goToWindow,
            try isUnder(r, focused, panel, window) {
             return (sheet: focused, byIdentifier: true)
         }
         var fresh: R.Node?
-        for kid in try read(r.children(panel)) ?? [] {
+        for kid in try r.children(panel).get() ?? [] {
             let kidInfo = try info(r, kid)
             if kidInfo.identifier == AXNames.goToWindow { return (sheet: kid, byIdentifier: true) }
             if fresh == nil, kidInfo.role == AXNames.sheet, let baseline,
@@ -190,7 +177,7 @@ public enum GoToLocator {
                                                  _ window: R.Node) throws -> Bool {
         var current = node
         for _ in 0..<FinderFolderTuning.parentHops {
-            guard let up = try read(r.parent(current)) else { return false }
+            guard let up = try r.parent(current).get() else { return false }
             if r.isSame(up, panel) || r.isSame(up, window) { return true }
             current = up
         }
@@ -205,7 +192,7 @@ public enum GoToLocator {
         if match.byIdentifier {
             return try findSheet(r, panel, window, baseline: nil, allowFallback: false) != nil
         }
-        return try (read(r.children(panel)) ?? []).contains { r.isSame($0, match.sheet) }
+        return try (r.children(panel).get() ?? []).contains { r.isSame($0, match.sheet) }
     }
 
     // MARK: - Field
@@ -231,11 +218,11 @@ public enum GoToLocator {
     /// same process as `field` (another app's Go To field must not count). A pid that cannot be
     /// read is not a match.
     private static func focusIsOn<R: AXTreeReader>(_ r: R, _ field: R.Node) throws -> Bool {
-        guard let focused = try read(r.focusedElement()) else { return false }
+        guard let focused = try r.focusedElement().get() else { return false }
         if r.isSame(focused, field) { return true }
         guard try info(r, focused).identifier == AXNames.pathTextField,
-              let focusedPid = try read(r.pid(focused)),
-              let fieldPid = try read(r.pid(field))
+              let focusedPid = try r.pid(focused).get(),
+              let fieldPid = try r.pid(field).get()
         else { return false }
         return focusedPid == fieldPid
     }
@@ -258,7 +245,7 @@ public enum GoToLocator {
             var next: [R.Node] = []
             for parent in level {
                 guard result.visited.count < FinderFolderTuning.goToSearchNodes else { return result }
-                for child in try read(r.children(parent)) ?? [] {
+                for child in try r.children(parent).get() ?? [] {
                     guard result.visited.count < FinderFolderTuning.goToSearchNodes else { return result }
                     let childInfo = try info(r, child)
                     result.visited.append((node: child, info: childInfo))
@@ -274,19 +261,9 @@ public enum GoToLocator {
         return result
     }
 
-    /// A node whose info is missing altogether reads as all-nil attributes.
+    /// A node whose info is missing altogether reads as all-nil attributes; throws `AXReadError`
+    /// on a call failure, like every `get()` here.
     private static func info<R: AXTreeReader>(_ r: R, _ node: R.Node) throws -> AXNodeInfo {
-        try read(r.info(node)) ?? AXNodeInfo()
-    }
-
-    /// The value; nil when missing; throws on a call failure.
-    private static func read<T>(_ fetch: AXFetch<T>) throws -> T? {
-        switch fetch {
-        case .value(let value): return value
-        case .missing, .failed(.missing): return nil
-        case .failed(let kind): throw ReadFailure(kind: kind)
-        }
+        try r.info(node).get() ?? AXNodeInfo()
     }
 }
-
-private struct ReadFailure: Error { let kind: AXErrorKind }

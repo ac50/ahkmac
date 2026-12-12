@@ -15,6 +15,27 @@ final class DialogProbeTests: XCTestCase {
         XCTAssertEqual(AXErrorCodes.classify(-25211), .failure(-25211))
     }
 
+    func testAXFetchHelpers() throws {
+        XCTAssertEqual(AXFetch<Int>.fromError(0), .missing)
+        XCTAssertEqual(AXFetch<Int>.fromError(-25212), .missing)
+        XCTAssertEqual(AXFetch<Int>.fromError(-25205), .missing)
+        XCTAssertEqual(AXFetch<Int>.fromError(-25204), .failed(.timeout))
+        XCTAssertEqual(AXFetch<Int>.fromError(-25202), .failed(.gone))
+        XCTAssertEqual(AXFetch<Int>.fromError(-25211), .failed(.failure(-25211)))
+
+        XCTAssertEqual(try AXFetch.value(3).get(), 3)
+        XCTAssertNil(try AXFetch<Int>.missing.get())
+        XCTAssertThrowsError(try AXFetch<Int>.failed(.timeout).get()) {
+            XCTAssertEqual(($0 as? AXReadError)?.kind, .timeout)
+        }
+
+        let half: (Int) -> AXFetch<Int> = { $0 % 2 == 0 ? .value($0 / 2) : .missing }
+        XCTAssertEqual(AXFetch.value(4).flatMap(half), .value(2))
+        XCTAssertEqual(AXFetch.value(3).flatMap(half), .missing)
+        XCTAssertEqual(AXFetch<Int>.missing.flatMap(half), .missing)
+        XCTAssertEqual(AXFetch<Int>.failed(.gone).flatMap(half), .failed(.gone))
+    }
+
     func testStandardWindowWithOpenPanelIdentifier() {
         let t = FakeAXTree()
         t.add(1, role: "AXWindow", subrole: "AXStandardWindow", identifier: "open-panel"); t.focused = .value(1)

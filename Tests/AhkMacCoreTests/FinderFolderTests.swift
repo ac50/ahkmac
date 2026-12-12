@@ -2,14 +2,6 @@ import XCTest
 @testable import AhkMacCore
 
 final class FinderFolderTests: XCTestCase {
-    func testParseFinderPaths() {
-        XCTAssertEqual(FinderFolder.parseFinderPaths(""), [])
-        XCTAssertEqual(FinderFolder.parseFinderPaths("/a/\n/b c/\n/a/\n/x.savedSearch\n/中文/\n\n"),
-                       ["/a/", "/b c/", "/中文/"])
-    }
-    func testParseFinderPathsDropsLinesWithoutTrailingSlash() {
-        XCTAssertEqual(FinderFolder.parseFinderPaths("/a/b.txt\n/a/\n/Users/u/notes.txt\n"), ["/a/"])
-    }
     func testWithTrailingSlash() {
         XCTAssertEqual(FinderFolder.withTrailingSlash("/a"), "/a/")
         XCTAssertEqual(FinderFolder.withTrailingSlash("/a/"), "/a/")

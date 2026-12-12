@@ -17,18 +17,6 @@ public enum FinderFolder {
         path.hasSuffix("/") ? path : path + "/"
     }
 
-    /// One path per line; keeps only lines ending in '/', as given; drops duplicates, keeps order.
-    public static func parseFinderPaths(_ output: String) -> [String] {
-        var seen = Set<String>()
-        var result: [String] = []
-        for line in output.split(whereSeparator: { $0 == "\n" || $0 == "\r" }) {
-            let p = String(line)
-            guard p.hasSuffix("/") else { continue }
-            if seen.insert(p).inserted { result.append(p) }
-        }
-        return result
-    }
-
     public static func fieldValueMatches(_ value: String, path: String) -> Bool {
         withTrailingSlash(value) == withTrailingSlash(path)
     }

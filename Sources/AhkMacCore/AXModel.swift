@@ -30,6 +30,36 @@ public enum AXFetch<T> { case value(T), missing, failed(AXErrorKind) }
 
 extension AXFetch: Equatable where T: Equatable {}
 
+/// A failed AX read, as `AXFetch.get()` throws it.
+public struct AXReadError: Error { public let kind: AXErrorKind }
+
+extension AXFetch {
+    /// The value; nil when missing; throws `AXReadError` when the read failed.
+    public func get() throws -> T? {
+        switch self {
+        case .value(let value): return value
+        case .missing: return nil
+        case .failed(let kind): throw AXReadError(kind: kind)
+        }
+    }
+
+    /// The read for a raw `AXError` code: `.missing` for absent attributes (and, defensively, for
+    /// success), `.failed` otherwise.
+    public static func fromError(_ code: Int32) -> AXFetch {
+        guard let kind = AXErrorCodes.classify(code), kind != .missing else { return .missing }
+        return .failed(kind)
+    }
+
+    /// Applies `transform` to the value; `.missing` and `.failed` pass through.
+    public func flatMap<U>(_ transform: (T) -> AXFetch<U>) -> AXFetch<U> {
+        switch self {
+        case .value(let value): return transform(value)
+        case .missing: return .missing
+        case .failed(let kind): return .failed(kind)
+        }
+    }
+}
+
 public struct AXRect: Equatable {
     public let x, y, width, height: Double
 

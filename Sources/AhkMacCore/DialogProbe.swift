@@ -139,16 +139,20 @@ private struct Probe<R: AXTreeReader> {
     private mutating func fetch<T>(_ read: (R) -> AXFetch<T>) throws -> T? {
         if now() - start > budget { throw Stop(reason: .budgetExceeded) }
         calls += 1
-        switch read(reader) {
-        case .value(let v): return v
-        case .missing: return nil
-        case .failed(let kind):
-            switch kind {
-            case .missing: return nil
-            case .timeout: throw Stop(reason: .timedOut)
-            case .gone: throw Stop(reason: .failed(AXErrorCodes.invalidUIElement))
-            case .failure(let code): throw Stop(reason: .failed(code))
-            }
+        do {
+            return try read(reader).get()
+        } catch let failure as AXReadError {
+            throw Stop(reason: Self.reason(failure.kind))
+        }
+    }
+
+    /// Why a failed call stops the probe. `.missing` never arrives: `AXFetch.failed` does not carry it.
+    private static func reason(_ kind: AXErrorKind) -> ProbeReason {
+        switch kind {
+        case .timeout: return .timedOut
+        case .gone: return .failed(AXErrorCodes.invalidUIElement)
+        case .failure(let code): return .failed(code)
+        case .missing: return .failed(AXErrorCodes.noValue)
         }
     }
 

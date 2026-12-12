@@ -26,7 +26,6 @@ public enum FinderFolderTuning {
     public static let closeWaitMax = 0.8                   // 5.4-9
     public static let pasteConfirmMax = 0.5                // 5.5-5
     public static let pasteLateMax = 2.0                   // 5.5-5
-    public static let keyDownUpGap = 0.0                   // §10 校准常量
     public static let goToSearchDepth = 4                  // 小窗子树搜索深度
     public static let goToSearchNodes = 60                 // 小窗子树搜索节点上限
     public static let parentHops = 3                       // 5.4-5.4 AXParent 向上层数
