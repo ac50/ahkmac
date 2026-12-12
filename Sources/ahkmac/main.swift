@@ -124,6 +124,7 @@ let eventMask: CGEventMask =
     (1 << CGEventType.keyDown.rawValue) |
     (1 << CGEventType.keyUp.rawValue) |
     (1 << CGEventType.leftMouseDown.rawValue) |
+    (1 << CGEventType.leftMouseUp.rawValue) |
     (1 << CGEventType.rightMouseDown.rawValue)
 
 guard let tap = CGEvent.tapCreate(
@@ -157,7 +158,7 @@ _ = NSWorkspace.shared.notificationCenter.addObserver(
     forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
 ) { notification in
     let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-    if app?.bundleIdentifier == "com.apple.finder" { FinderSnapshot.shared.noteFinderActivity() }
+    if app?.bundleIdentifier == FinderWindowsReader.finderBundleID { FinderSnapshot.shared.noteFinderActivity() }
 }
 
 // SIGINT/SIGTERM: the default disposition terminates the process and the

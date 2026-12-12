@@ -1,11 +1,11 @@
 import AhkMacCore
 import Foundation
 
-/// Spec 5.8, remembered Finder state. While the user works in Finder (a key press or mouse click
-/// with Finder frontmost, or switching to Finder), Finder's on-screen windows and tab bars are read
-/// once, `finderSnapshotDelay` after the last such event, on a queue of their own. Only the latest
-/// non-empty snapshot is kept, in memory. A jump uses it when Finder has no window on the current
-/// Space, where the shown tab cannot be read (`FinderOrder.windowsForOrdering`).
+/// Spec 5.8, remembered Finder state. While the user works in Finder (a key press, mouse click or
+/// left mouse release with Finder frontmost, or switching to Finder), Finder's on-screen windows
+/// and tab bars are read once, `finderSnapshotDelay` after the last such event, on a queue of their
+/// own. Only the latest non-empty snapshot is kept, in memory. A jump uses it when Finder has no
+/// window on the current Space, where the shown tab cannot be read (`FinderOrder.windowsForOrdering`).
 final class FinderSnapshot {
     static let shared = FinderSnapshot()
 
@@ -39,7 +39,9 @@ final class FinderSnapshot {
     }
 
     /// On `queue`. An empty on-screen list (Finder gone from this Space, or not running) never
-    /// replaces the snapshot.
+    /// replaces the snapshot, nor does a partial tab-bar read of the same windows
+    /// (`FinderOrder.keepsStoredSnapshot`), e.g. one taken while a Space switch slides Finder away.
+    /// Only this method writes `stored`.
     private func capture() {
         dispatchPrecondition(condition: .onQueue(queue))
         guard let pid = FinderWindowsReader.finderPID() else {
@@ -54,8 +56,17 @@ final class FinderSnapshot {
         }
         let read = FinderWindowsReader.tabBars(pid: pid)
         lock.lock()
-        stored = (windows: windows, bars: read.bars, at: at)
+        let storedBarCount = stored?.bars.count ?? 0
+        let keep = FinderOrder.keepsStoredSnapshot(storedNumbers: stored?.windows.map { $0.number },
+                                                   storedBarCount: storedBarCount,
+                                                   newNumbers: windows.map { $0.number }, newBarCount: read.bars.count)
+        if !keep { stored = (windows: windows, bars: read.bars, at: at) }
         lock.unlock()
-        Debug.log("finder snapshot: \(windows.count) window(s), \(read.bars.count) tab bar(s); \(read.note)")
+        if keep {
+            Debug.log("finder snapshot: same \(windows.count) window(s) but \(read.bars.count) of \(storedBarCount) "
+                + "tab bar(s) read; previous snapshot kept; \(read.note)")
+        } else {
+            Debug.log("finder snapshot: \(windows.count) window(s), \(read.bars.count) tab bar(s); \(read.note)")
+        }
     }
 }

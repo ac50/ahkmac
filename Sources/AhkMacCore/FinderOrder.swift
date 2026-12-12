@@ -115,6 +115,16 @@ public enum FinderOrder {
         return ([], .none)
     }
 
+    /// Whether a new snapshot of Finder's shown windows should be dropped in favour of the stored one
+    /// (spec 5.8, remembered Finder state): the same windows (numbers, front to back) with fewer tab
+    /// bars. A complete read has one bar per standard window, so fewer means a partial read, e.g.
+    /// one taken during a Space switch. Anything else replaces the stored snapshot.
+    public static func keepsStoredSnapshot(storedNumbers: [Int]?, storedBarCount: Int,
+                                           newNumbers: [Int], newBarCount: Int) -> Bool {
+        guard let storedNumbers, storedNumbers == newNumbers else { return false }
+        return newBarCount < storedBarCount
+    }
+
     public static func order(rows: [FinderRow], screen: [ScreenWindow], tabBars: [TabBar]) -> FinderOrderResult {
         guard !screen.isEmpty else {
             let paths = folderPaths(rows)

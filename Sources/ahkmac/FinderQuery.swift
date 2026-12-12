@@ -52,7 +52,6 @@ enum FinderQuery {
         return out
         """
 
-    private static let finderBundleID = "com.apple.finder"
     private static let osascriptPath = "/usr/bin/osascript"
 
     private static let permissionQueue = DispatchQueue(label: "ahkmac.finder.permission")
@@ -166,7 +165,7 @@ enum FinderQuery {
 
     /// Keeps the target descriptor alive while the C call reads its `aeDesc`.
     private static func determine(askUserIfNeeded: Bool) -> OSStatus {
-        let target = NSAppleEventDescriptor(bundleIdentifier: finderBundleID)
+        let target = NSAppleEventDescriptor(bundleIdentifier: FinderWindowsReader.finderBundleID)
         return withExtendedLifetime(target) {
             AEDeterminePermissionToAutomateTarget(target.aeDesc, AEEventClass(typeWildCard),
                                                   AEEventID(typeWildCard), askUserIfNeeded)

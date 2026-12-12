@@ -191,6 +191,42 @@ final class FinderOrderTests: XCTestCase {
         XCTAssertEqual(r.paths, ["/Users/xx/", "/p/b/", "/p/xx0/", "/p/xx1/", "/p/xx2/", "/p/a/"])
     }
 
+    // Snapshot replacement (spec 5.8, remembered Finder state): a capture during a Space switch can
+    // see the same windows but read fewer tab bars (one bar per standard window when complete).
+
+    func testKeepsStoredSnapshotWhenSameWindowsReadFewerBars() {
+        XCTAssertTrue(FinderOrder.keepsStoredSnapshot(storedNumbers: [14, 20], storedBarCount: 2,
+                                                      newNumbers: [14, 20], newBarCount: 1))
+        XCTAssertTrue(FinderOrder.keepsStoredSnapshot(storedNumbers: [14, 20], storedBarCount: 2,
+                                                      newNumbers: [14, 20], newBarCount: 0))
+    }
+
+    func testReplacesStoredSnapshotWhenSameWindowsReadEqualOrMoreBars() {
+        XCTAssertFalse(FinderOrder.keepsStoredSnapshot(storedNumbers: [14, 20], storedBarCount: 2,
+                                                       newNumbers: [14, 20], newBarCount: 2))
+        XCTAssertFalse(FinderOrder.keepsStoredSnapshot(storedNumbers: [14, 20], storedBarCount: 1,
+                                                       newNumbers: [14, 20], newBarCount: 2))
+    }
+
+    func testReplacesStoredSnapshotWhenWindowsChanged() {
+        // Another shown tab, another front-to-back order, a window less or more: replaced even with fewer bars.
+        XCTAssertFalse(FinderOrder.keepsStoredSnapshot(storedNumbers: [14, 20], storedBarCount: 2,
+                                                       newNumbers: [15, 20], newBarCount: 1))
+        XCTAssertFalse(FinderOrder.keepsStoredSnapshot(storedNumbers: [14, 20], storedBarCount: 2,
+                                                       newNumbers: [20, 14], newBarCount: 1))
+        XCTAssertFalse(FinderOrder.keepsStoredSnapshot(storedNumbers: [14, 20], storedBarCount: 2,
+                                                       newNumbers: [14], newBarCount: 1))
+        XCTAssertFalse(FinderOrder.keepsStoredSnapshot(storedNumbers: [14], storedBarCount: 1,
+                                                       newNumbers: [14, 20], newBarCount: 0))
+    }
+
+    func testReplacesWhenNothingStored() {
+        XCTAssertFalse(FinderOrder.keepsStoredSnapshot(storedNumbers: nil, storedBarCount: 0,
+                                                       newNumbers: [14], newBarCount: 0))
+        XCTAssertFalse(FinderOrder.keepsStoredSnapshot(storedNumbers: nil, storedBarCount: 0,
+                                                       newNumbers: [14], newBarCount: 1))
+    }
+
     func testVisibleTabByTitleWhenIdsDoNotMatch() {
         let near = AXRect(x: 103, y: 97, width: 800, height: 603)      // within groupBoundsTolerance of F
         let rows = [row(1, 501, near, "a", "/a/"), row(2, 502, near, "b", "/b/"), row(3, nil, near, "c", "/c/")]

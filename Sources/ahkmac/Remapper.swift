@@ -69,6 +69,10 @@ final class Remapper {
             noteIfFinder(frontmostApp())
             engine.reset()
             return Unmanaged.passUnretained(event)
+        case .leftMouseUp:
+            // After a drag (moving a window, reordering tabs) or a tab click has finished.
+            noteIfFinder(frontmostApp())
+            return Unmanaged.passUnretained(event)
         case .keyDown:
             let front = frontmostApp()
             noteIfFinder(front)
@@ -88,10 +92,10 @@ final class Remapper {
         }
     }
 
-    /// Spec 5.8, remembered Finder state: a key press or click while Finder is frontmost
-    /// schedules a debounced snapshot. Only the debounce runs here, no window list or AX call.
+    /// Spec 5.8, remembered Finder state: a key press, click or left mouse release while Finder is
+    /// frontmost schedules a debounced snapshot. Only the debounce runs here, no window list or AX call.
     private func noteIfFinder(_ front: (pid: pid_t, bundleID: String?)?) {
-        if front?.bundleID == "com.apple.finder" { FinderSnapshot.shared.noteFinderActivity() }
+        if front?.bundleID == FinderWindowsReader.finderBundleID { FinderSnapshot.shared.noteFinderActivity() }
     }
 
     private func handleKeyDown(_ event: CGEvent, front: (pid: pid_t, bundleID: String?)?) -> Unmanaged<CGEvent>? {
@@ -172,7 +176,7 @@ final class Remapper {
             return isAutorepeat && keyHeldSwallowed ? nil : Unmanaged.passUnretained(event)
         }
         let decision = gate.onKeyDown(isAutorepeat: isAutorepeat, keyHeldSwallowed: keyHeldSwallowed,
-                                      frontIsFinder: front.bundleID == "com.apple.finder",
+                                      frontIsFinder: front.bundleID == FinderWindowsReader.finderBundleID,
                                       pid: front.pid, now: now)
         if !isAutorepeat {
             Debug.log("finder-folder press: \(front.bundleID ?? "no bundle ID") (pid \(front.pid)), gate \(decision)")
