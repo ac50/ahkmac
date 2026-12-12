@@ -89,7 +89,7 @@ final class Remapper {
         switch type {
         case .keyDown:
             let front = frontmostApp()
-            FinderSnapshot.shared.noteActivity(ifFrontBundleID: front?.bundleID)
+            FinderSnapshot.noteActivity(ifFrontBundleID: front?.bundleID)
             return handleKeyDown(event, front: front)
         case .keyUp:
             let keyCode = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
@@ -111,11 +111,11 @@ final class Remapper {
     func handleMouse(type: CGEventType) {
         switch type {
         case .leftMouseDown, .rightMouseDown:
-            FinderSnapshot.shared.noteActivity(ifFrontBundleID: frontmostApp()?.bundleID)
+            FinderSnapshot.noteActivity(ifFrontBundleID: frontmostApp()?.bundleID)
             engine.reset()
         case .leftMouseUp:
             // After a drag (moving a window, reordering tabs) or a tab click has finished.
-            FinderSnapshot.shared.noteActivity(ifFrontBundleID: frontmostApp()?.bundleID)
+            FinderSnapshot.noteActivity(ifFrontBundleID: frontmostApp()?.bundleID)
         default:
             break
         }

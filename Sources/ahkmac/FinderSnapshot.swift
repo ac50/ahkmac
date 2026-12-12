@@ -28,9 +28,11 @@ final class FinderSnapshot {
 
     /// The one entry point for Finder activity, main thread only: a key press, click or left mouse
     /// release (the event taps) or an app activation (the NSWorkspace observer) counts when
-    /// `bundleID`, that of the frontmost or activated app, is Finder's.
-    func noteActivity(ifFrontBundleID bundleID: String?) {
-        if bundleID == FinderFolder.finderBundleID { noteFinderActivity() }
+    /// `bundleID`, that of the frontmost or activated app, is Finder's. Static so the bundle check
+    /// runs before `shared` is touched: the snapshot (and its timer) only comes into being once
+    /// Finder is actually used.
+    static func noteActivity(ifFrontBundleID bundleID: String?) {
+        if bundleID == FinderFolder.finderBundleID { shared.noteFinderActivity() }
     }
 
     /// Main thread only (the event-tap callback / NSWorkspace notification). Debounced, trailing:
@@ -38,7 +40,9 @@ final class FinderSnapshot {
     /// any earlier deadline not yet reached. No window list or AX call here.
     private func noteFinderActivity() {
         dispatchPrecondition(condition: .onQueue(.main))
-        timer.schedule(deadline: .now() + FinderFolderTuning.finderSnapshotDelay)
+        // Same leeway the earlier dispatch_after debounce had (10% of the delay).
+        timer.schedule(deadline: .now() + FinderFolderTuning.finderSnapshotDelay,
+                       leeway: .milliseconds(Int(FinderFolderTuning.finderSnapshotDelay * 100)))
     }
 
     /// Any thread. Latest non-empty snapshot, or nil.
