@@ -41,7 +41,7 @@ cp examples/ahkmac.conf ~/.config/ahkmac.conf
 ./ahkmac my.conf          # explicit config path
 ./ahkmac --check my.conf  # just validate the config
 ./ahkmac --apps           # list running apps and their bundle IDs
-./ahkmac --debug          # log finder-folder probing and jumps to stderr
+./ahkmac --debug          # log finder-folder probing, jumps and permission checks to stderr
 ./ahkmac --jump-method=ax      # finder-folder: only write the path via Accessibility
 ./ahkmac --jump-method=paste   # finder-folder: paste instead of writing via Accessibility
 ```
@@ -76,10 +76,11 @@ signature changes between releases, and macOS also relocates unsigned
 apps launched straight from Downloads). ahkmac then waits silently for
 a permission that never arrives.
 
-**Fix: in System Settings → Privacy & Security → Accessibility, remove
-ahkmac with the "−" button and add it back** (toggling the checkbox is
-not always enough), then relaunch. To see what ahkmac is doing, relaunch
-it with logging redirected to a file:
+**Fix: quit ahkmac first (`pkill -x ahkmac`), then in System Settings →
+Privacy & Security → Accessibility, remove ahkmac with the "−" button and
+add it back** (toggling the checkbox is not always enough), then
+relaunch. To see what ahkmac is doing, relaunch it with logging
+redirected to a file:
 
 ```sh
 pkill ahkmac; open --stderr ~/ahkmac-debug.log /Applications/ahkmac.app --args --debug
@@ -90,6 +91,24 @@ tail -f ~/ahkmac-debug.log
 (or use `open -n`). Don't run the inner binary directly from a terminal
 for this: permissions are then checked against the terminal app, not
 ahkmac, so what you see is misleading.
+
+### If your Mac stops accepting keys or clicks
+
+Always quit ahkmac (`pkill -x ahkmac`) before you remove or switch off
+its Accessibility entry. If the permission goes away while ahkmac is
+running, macOS can leave ahkmac's keyboard hook in place and drop every
+key press system-wide (macOS bug FB24619068). This version of ahkmac
+notices a removed permission within a few seconds, releases the
+keyboard and quits with a notice; the keyboard may still be
+unresponsive for about 1–2 s in that moment. Mouse clicks are only
+watched now, never held up.
+
+If input stays dead (an older ahkmac, or the check missed it), you
+don't need to reboot: from another device, `ssh` into the Mac (Remote
+Login must already be on, under System Settings → General → Sharing)
+and run `pkill -x ahkmac`. For the bare binary use its file name, e.g.
+`pkill -x ahkmac-arm64`. If clicks still work, Activity Monitor →
+ahkmac → Force Quit does the same.
 
 ## Config reference
 
@@ -189,10 +208,11 @@ Flags: `--debug` logs dialog probing and jumps to stderr;
   `tccutil reset AppleEvents io.github.ac50.ahkmac` (no sudo; it resets
   ahkmac's automation grants for all target apps, including apps driven by
   `run` macros via osascript), then press the hotkey again.
-- **After upgrades** the ad-hoc signature changes: remove and re-add the
-  Accessibility entry as described above; the Automation grant may also
-  stop working (whether macOS denies silently or asks again is
-  undocumented) — fix it with the `tccutil` command.
+- **After upgrades** the ad-hoc signature changes: quit ahkmac first
+  (`pkill -x ahkmac`), then remove and re-add the Accessibility entry as
+  described above; the Automation grant may also stop working (whether
+  macOS denies silently or asks again is undocumented) — fix it with the
+  `tccutil` command.
 
 **Troubleshooting**
 

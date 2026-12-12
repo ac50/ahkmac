@@ -13,7 +13,7 @@ Default config path: ~/.config/ahkmac.conf
 
   --check    parse the config and exit without starting the event tap
   --apps     list running GUI apps with their bundle IDs
-  --debug    log finder-folder probing and jumps to stderr
+  --debug    log finder-folder probing, jumps and permission checks to stderr
   --jump-method=ax|paste  force how finder-folder sends the path (default: ax, paste as fallback)
 
 Send SIGHUP to reload the config while running.
@@ -103,8 +103,9 @@ if !AXIsProcessTrustedWithOptions([promptKey: true] as CFDictionary) {
                                            System Settings > Privacy & Security > Accessibility
 
                                            If ahkmac is already in the list but nothing happens \
-                                           (typical after an upgrade), remove it with the "-" \
-                                           button and add it back.
+                                           (typical after an upgrade): Quit ahkmac first \
+                                           (pkill -x ahkmac), then remove it with the "-" \
+                                           button, add it back and open ahkmac again.
                                            """ as CFString,
                                            nil, nil, nil, nil)
     }
@@ -120,31 +121,81 @@ let remapper = Remapper(config: config, configPath: configPath,
                         },
                         jumpMethod: flags.jumpMethod)
 
-let eventMask: CGEventMask =
+// The keyboard tap is the only active (input-changing) tap. Its mask is keyboard-only, so creating
+// it also checks the permission; with a mask that mixes in mouse buttons, creation could succeed
+// as a mouse-only tap.
+let keyboardMask: CGEventMask =
     (1 << CGEventType.keyDown.rawValue) |
-    (1 << CGEventType.keyUp.rawValue) |
-    (1 << CGEventType.leftMouseDown.rawValue) |
-    (1 << CGEventType.leftMouseUp.rawValue) |
-    (1 << CGEventType.rightMouseDown.rawValue)
+    (1 << CGEventType.keyUp.rawValue)
 
-guard let tap = CGEvent.tapCreate(
+guard let keyboardTap = CGEvent.tapCreate(
     tap: .cgSessionEventTap,
     place: .headInsertEventTap,
     options: .defaultTap,
-    eventsOfInterest: eventMask,
+    eventsOfInterest: keyboardMask,
     callback: { _, type, event, refcon in
         Unmanaged<Remapper>.fromOpaque(refcon!).takeUnretainedValue()
             .handle(type: type, event: event)
     },
     userInfo: Unmanaged.passUnretained(remapper).toOpaque()
 ) else {
-    fail("failed to create event tap (is accessibility permission granted?)")
+    fail("failed to create the keyboard event tap (is accessibility permission granted?)")
 }
-remapper.eventTap = tap
 
-let runLoopSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
-CFRunLoopAddSource(CFRunLoopGetCurrent(), runLoopSource, .commonModes)
-CGEvent.tapEnable(tap: tap, enable: true)
+/// What the mouse tap's callback gets: the remapper, and the tap itself so that the callback can
+/// re-enable it after a timeout.
+final class MouseTapContext {
+    let remapper: Remapper
+    var tap: CFMachPort?
+    init(remapper: Remapper) { self.remapper = remapper }
+}
+
+// Mouse buttons only reset hotstrings and note Finder activity, so they get a listen-only tap. It
+// cannot block input: if ahkmac loses its permission, clicks keep working. Non-essential, so ahkmac
+// runs on without it.
+let mouseContext = MouseTapContext(remapper: remapper)
+let mouseMask: CGEventMask =
+    (1 << CGEventType.leftMouseDown.rawValue) |
+    (1 << CGEventType.leftMouseUp.rawValue) |
+    (1 << CGEventType.rightMouseDown.rawValue)
+
+let mouseTap = CGEvent.tapCreate(
+    tap: .cgSessionEventTap,
+    place: .tailAppendEventTap,
+    options: .listenOnly,
+    eventsOfInterest: mouseMask,
+    callback: { _, type, event, refcon in
+        let context = Unmanaged<MouseTapContext>.fromOpaque(refcon!).takeUnretainedValue()
+        if type == .tapDisabledByTimeout {
+            // A listen-only tap cannot block input, so re-enabling it is always safe.
+            if let tap = context.tap { CGEvent.tapEnable(tap: tap, enable: true) }
+        } else {
+            context.remapper.handleMouse(type: type)
+        }
+        return Unmanaged.passUnretained(event)   // ignored for a listen-only tap
+    },
+    userInfo: Unmanaged.passUnretained(mouseContext).toOpaque()
+)
+mouseContext.tap = mouseTap
+if mouseTap == nil {
+    log("could not create the mouse event tap; continuing without it "
+        + "(clicks won't reset hotstrings or note Finder activity)")
+}
+
+CFRunLoopAddSource(CFRunLoopGetCurrent(),
+                   CFMachPortCreateRunLoopSource(kCFAllocatorDefault, keyboardTap, 0), .commonModes)
+CGEvent.tapEnable(tap: keyboardTap, enable: true)
+if let mouseTap {
+    CFRunLoopAddSource(CFRunLoopGetCurrent(),
+                       CFMachPortCreateRunLoopSource(kCFAllocatorDefault, mouseTap, 0), .commonModes)
+    CGEvent.tapEnable(tap: mouseTap, enable: true)
+}
+
+// Disables the keyboard tap at once when a probe says ahkmac may no longer intercept input, and
+// releases both taps and exits once that is confirmed (TapGuardRunner).
+let guardRunner = TapGuardRunner(keyboardTap: keyboardTap, mouseTap: mouseTap)
+remapper.tapGuard = guardRunner
+guardRunner.start()
 
 signal(SIGHUP, SIG_IGN)
 let reloadSource = DispatchSource.makeSignalSource(signal: SIGHUP, queue: .main)
@@ -162,7 +213,7 @@ _ = NSWorkspace.shared.notificationCenter.addObserver(
 }
 
 // SIGINT/SIGTERM: the default disposition terminates the process and the
-// system tears down the event tap, so no explicit handlers are needed.
+// system tears down the event taps, so no explicit handlers are needed.
 
 log("running (send SIGHUP to reload, Ctrl-C to quit)")
 CFRunLoopRun()

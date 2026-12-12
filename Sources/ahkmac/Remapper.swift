@@ -13,7 +13,9 @@ func log(_ message: String) {
 
 final class Remapper {
     let configPath: String
-    var eventTap: CFMachPort?
+    /// Decides when the keyboard tap is disabled, re-enabled or stopped. Set in main.swift before
+    /// the run loop starts; the only thing that may re-enable the keyboard tap.
+    var tapGuard: TapGuardRunner?
     private var resolver: KeymapResolver
     private var engine: HotstringEngine
     /// Physical key codes whose keyDown was rewritten; their keyUp gets the
@@ -56,23 +58,25 @@ final class Remapper {
         }
     }
 
+    /// The keyboard tap's callback (main thread). No permission probe runs here (see TapGuardRunner).
     func handle(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
-        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            if let tap = eventTap { CGEvent.tapEnable(tap: tap, enable: true) }
+        switch type {
+        case .tapDisabledByTimeout:
+            // Only the tap guard re-enables the tap, after a probe shows ahkmac may still intercept input.
+            tapGuard?.tapDisabled()
             return Unmanaged.passUnretained(event)
+        case .tapDisabledByUserInput:
+            // An explicit disable, including the tap guard's own: never re-enable it here, and don't
+            // count it toward the guard's timeout limit.
+            return Unmanaged.passUnretained(event)
+        default:
+            break
         }
+        tapGuard?.noteActivity()
         if event.getIntegerValueField(.eventSourceUserData) == syntheticEventMarker {
             return Unmanaged.passUnretained(event)
         }
         switch type {
-        case .leftMouseDown, .rightMouseDown:
-            noteIfFinder(frontmostApp())
-            engine.reset()
-            return Unmanaged.passUnretained(event)
-        case .leftMouseUp:
-            // After a drag (moving a window, reordering tabs) or a tab click has finished.
-            noteIfFinder(frontmostApp())
-            return Unmanaged.passUnretained(event)
         case .keyDown:
             let front = frontmostApp()
             noteIfFinder(front)
@@ -89,6 +93,21 @@ final class Remapper {
             return Unmanaged.passUnretained(event)
         default:
             return Unmanaged.passUnretained(event)
+        }
+    }
+
+    /// The listen-only mouse tap's callback (main thread). It sees mouse buttons but cannot change
+    /// or block them, so clicks keep working whatever happens to the keyboard tap.
+    func handleMouse(type: CGEventType) {
+        switch type {
+        case .leftMouseDown, .rightMouseDown:
+            noteIfFinder(frontmostApp())
+            engine.reset()
+        case .leftMouseUp:
+            // After a drag (moving a window, reordering tabs) or a tab click has finished.
+            noteIfFinder(frontmostApp())
+        default:
+            break
         }
     }
 
