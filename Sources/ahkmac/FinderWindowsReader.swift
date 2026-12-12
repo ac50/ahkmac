@@ -75,7 +75,7 @@ private final class TabBarRead {
                                         kAXValueAttribute, kAXPositionAttribute]
 
     private let reader: AXElementReader
-    private let start = ProcessInfo.processInfo.systemUptime
+    private let start = Clock.now()
     private var calls = 0
     private var skipped: [String] = []
 
@@ -107,7 +107,7 @@ private final class TabBarRead {
                 skipped.append("window \(index + 1) skipped: \(stop.reason)")
             }
         }
-        let ms = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
+        let ms = Clock.elapsedMs(since: start)
         let head = "tab bars: \(bars.count) bar(s) from \(windows.count) AX window(s), \(calls) AX call(s), \(ms) ms"
         return (bars, ([head] + skipped).joined(separator: "; "))
     }
@@ -166,7 +166,7 @@ private final class TabBarRead {
     /// on any other error, and instead of calling once the budget is used.
     private func ask<T>(_ what: String, _ call: () -> AXFetch<T>) throws -> T? {
         let budget = FinderFolderTuning.tabReadBudget
-        guard ProcessInfo.processInfo.systemUptime - start < budget else {
+        guard Clock.now() - start < budget else {
             throw TabReadStop(reason: "\(Int(budget * 1000)) ms budget used before \(what)", endsRead: true)
         }
         calls += 1

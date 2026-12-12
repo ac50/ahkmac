@@ -106,7 +106,7 @@ enum FinderQuery {
     /// killed, an in-process Apple Event cannot). After `osascriptTimeout` the child
     /// gets SIGTERM, then SIGKILL if it is still there after `osascriptKillGrace`.
     static func fetchRows() -> FinderFetch {
-        let start = ProcessInfo.processInfo.systemUptime
+        let start = Clock.now()
         let process = Process()
         process.executableURL = URL(fileURLWithPath: osascriptPath)
         process.arguments = ["-e", script]
@@ -131,14 +131,14 @@ enum FinderQuery {
         let deadline = DispatchTime.now() + FinderFolderTuning.osascriptTimeout
         guard exited.wait(timeout: deadline) == .success, drained.wait(timeout: deadline) == .success else {
             stop(process, exited: exited)
-            Debug.log("finder fetch: osascript timed out after \(elapsedMs(since: start)) ms, stopped")
+            Debug.log("finder fetch: osascript timed out after \(Clock.elapsedMs(since: start)) ms, stopped")
             return .timedOut
         }
         let errors = String(decoding: errData.get() ?? Data(), as: UTF8.self)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let status = process.terminationStatus
         guard process.terminationReason == .exit, status == EXIT_SUCCESS else {
-            Debug.log("finder fetch: osascript exited \(status) after \(elapsedMs(since: start)) ms: \(errors)")
+            Debug.log("finder fetch: osascript exited \(status) after \(Clock.elapsedMs(since: start)) ms: \(errors)")
             if errors.contains(String(OSStatus(errAEEventNotPermitted))) { return .denied }
             return .failed(status: status, stderr: errors)
         }
@@ -150,7 +150,7 @@ enum FinderQuery {
         // osascript ends the output with "\n" after the last row separator; `parseRows` skips
         // that one-field chunk.
         let rows = FinderOrder.parseRows(output)
-        Debug.log("finder fetch: \(rows.count) row(s) in \(elapsedMs(since: start)) ms")
+        Debug.log("finder fetch: \(rows.count) row(s) in \(Clock.elapsedMs(since: start)) ms")
         return .rows(rows)
     }
 
@@ -200,10 +200,6 @@ enum FinderQuery {
         if exited.wait(timeout: .now() + FinderFolderTuning.osascriptKillGrace) == .timedOut, process.isRunning {
             kill(process.processIdentifier, SIGKILL)
         }
-    }
-
-    private static func elapsedMs(since start: TimeInterval) -> Int {
-        Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
     }
 }
 

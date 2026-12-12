@@ -253,7 +253,7 @@ final class FinderJumper {
     /// Spec 5.4 step 4. The state is updated as soon as a jump is tried, whatever its outcome,
     /// so a folder that cannot be reached does not block the cycle.
     private func selectTarget(_ paths: [String], _ job: JumpJob, _ dialog: Dialog, _ trace: Trace) -> String {
-        let now = monotonicNow()
+        let now = Clock.now()
         let identity = DialogIdentity(pid: job.pid, identifier: dialog.panelInfo?.identifier,
                                       role: dialog.panelInfo?.role, frame: dialog.panelInfo?.frame)
         var sameDialog = false
@@ -533,10 +533,10 @@ final class FinderJumper {
     /// Calls `body` at once, then every `interval` seconds until it returns a value; nil once
     /// `limit` seconds have passed (the last call is made at the limit).
     private func poll<T>(every interval: Double, for limit: Double, _ body: () -> T?) -> T? {
-        let deadline = monotonicNow() + limit
+        let deadline = Clock.now() + limit
         while true {
             if let value = body() { return value }
-            let remaining = deadline - monotonicNow()
+            let remaining = deadline - Clock.now()
             if remaining <= 0 { return nil }
             Thread.sleep(forTimeInterval: min(interval, remaining))
         }
@@ -651,12 +651,12 @@ private struct Halt: Error {
 /// `--debug` lines of one job, stamped with the milliseconds since it started.
 private struct Trace {
     let jobID: Int
-    let start = monotonicNow()
+    let start = Clock.now()
 
     func note(_ message: @autoclosure () -> String) {
         guard Debug.enabled else { return }
         let text = message()
-        Debug.log("jump \(jobID) +\(Int((monotonicNow() - start) * 1000)) ms: \(text)")
+        Debug.log("jump \(jobID) +\(Clock.elapsedMs(since: start)) ms: \(text)")
     }
 }
 
@@ -670,17 +670,13 @@ private enum JumpKeys {
     static let modifiers: [CGKeyCode] = [0x37, 0x36, 0x38, 0x3C, 0x3A, 0x3D, 0x3B, 0x3E]
 }
 
-private func monotonicNow() -> TimeInterval {
-    ProcessInfo.processInfo.systemUptime
-}
-
 private func frontmostPid() -> pid_t? {
     NSWorkspace.shared.frontmostApplication?.processIdentifier
 }
 
 /// Spec 5.2 probe, same semantics and budget as at the press.
 private func probeDialog(_ reader: AXElementReader) -> ProbeOutcome<AXUIElement> {
-    DialogProbe.run(reader: reader, now: { ProcessInfo.processInfo.systemUptime },
+    DialogProbe.run(reader: reader, now: Clock.now,
                     budget: FinderFolderTuning.probeBudget,
                     osMajor: ProcessInfo.processInfo.operatingSystemVersion.majorVersion,
                     identifierOnlyFromMajor: FinderFolderTuning.identifierOnlyFromMajor)

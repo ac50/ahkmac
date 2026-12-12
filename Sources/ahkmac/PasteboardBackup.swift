@@ -59,7 +59,7 @@ enum PasteboardBackup {
     /// Swift cannot catch it, so ahkmac would crash; this is rare and only on this path.
     static func take() -> Result<PasteboardSnapshot, BackupFailure> {
         let pb = NSPasteboard.general
-        let start = ProcessInfo.processInfo.systemUptime
+        let start = Clock.now()
         let before = pb.changeCount
         // nil means reading the items failed, not an empty pasteboard: treating it as
         // empty would let restore() clear content that was never backed up.
@@ -102,7 +102,7 @@ enum PasteboardBackup {
         }
 
         let after = pb.changeCount
-        let ms = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
+        let ms = Clock.elapsedMs(since: start)
         let snapshot = PasteboardSnapshot(kind: kind, items: items, byteCount: bytes, skippedTypes: skipped,
                                           changeCount: after)
         let outcome: Result<PasteboardSnapshot, BackupFailure>

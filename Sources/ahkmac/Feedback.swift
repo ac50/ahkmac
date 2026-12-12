@@ -5,7 +5,8 @@ enum NoticeKind: Hashable {
     case automationDenied, automationConsentPending, automationMaybeWaiting, pasteboardDenied
 }
 
-/// Spec 5.7: beeps and one-time notices. Callable from any queue; never blocks.
+/// Spec 5.7: beeps and notices. Callable from any queue, but never called from the event-tap
+/// callback. A notice does not wait for an answer.
 enum Feedback {
     private static let lock = NSLock()
     private static var shown = Set<NoticeKind>()
@@ -14,19 +15,21 @@ enum Feedback {
         DispatchQueue.main.async { NSSound.beep() }
     }
 
-    /// At most once per kind per run: logs the text, and when launched as an app
-    /// (stderr is not a terminal) also shows a non-blocking notice.
+    /// At most once per kind per run: `notice` at the Note level.
     static func noticeOnce(_ kind: NoticeKind) {
         lock.lock()
         let first = shown.insert(kind).inserted
         lock.unlock()
         guard first else { return }
-        let message = text(kind)
+        notice(text(kind), level: CFOptionFlags(kCFUserNotificationNoteAlertLevel))
+    }
+
+    /// Logs `message`, and when launched as an app (stderr is not a terminal, so the log goes
+    /// nowhere) also shows it in a notice at `level`.
+    static func notice(_ message: String, level: CFOptionFlags) {
         log(message)
         guard isatty(STDERR_FILENO) == 0 else { return }
-        _ = CFUserNotificationDisplayNotice(0, CFOptionFlags(kCFUserNotificationNoteAlertLevel),
-                                            nil, nil, nil,
-                                            "ahkmac" as CFString, message as CFString, nil)
+        _ = CFUserNotificationDisplayNotice(0, level, nil, nil, nil, "ahkmac" as CFString, message as CFString, nil)
     }
 
     private static func text(_ kind: NoticeKind) -> String {

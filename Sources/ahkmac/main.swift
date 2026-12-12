@@ -122,17 +122,12 @@ let remapper = Remapper(config: config, configPath: configPath,
                         jumpMethod: flags.jumpMethod)
 
 // The keyboard tap is the only active (input-changing) tap. Its mask is keyboard-only, so creating
-// it also checks the permission; with a mask that mixes in mouse buttons, creation could succeed
-// as a mouse-only tap.
-let keyboardMask: CGEventMask =
-    (1 << CGEventType.keyDown.rawValue) |
-    (1 << CGEventType.keyUp.rawValue)
-
+// it also checks the permission (`TapGuardRunner.keyboardMask`, which the probe shares).
 guard let keyboardTap = CGEvent.tapCreate(
     tap: .cgSessionEventTap,
     place: .headInsertEventTap,
     options: .defaultTap,
-    eventsOfInterest: keyboardMask,
+    eventsOfInterest: TapGuardRunner.keyboardMask,
     callback: { _, type, event, refcon in
         Unmanaged<Remapper>.fromOpaque(refcon!).takeUnretainedValue()
             .handle(type: type, event: event)

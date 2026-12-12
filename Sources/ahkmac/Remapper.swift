@@ -195,7 +195,7 @@ final class Remapper {
     /// its keyCode joins `macroHeldKeys`, so its keyUp and autorepeats are swallowed as well.
     private func handleFinderFolder(_ event: CGEvent, keyCode: UInt16,
                                     front: (pid: pid_t, bundleID: String?)?) -> Unmanaged<CGEvent>? {
-        let now = ProcessInfo.processInfo.systemUptime
+        let now = Clock.now()
         expireStaleJumps(now: now)
         let isAutorepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
         let keyHeldSwallowed = macroHeldKeys.contains(keyCode)
@@ -218,11 +218,11 @@ final class Remapper {
         }
 
         let outcome = DialogProbe.run(reader: AXElementReader(pid: front.pid),
-                                      now: { ProcessInfo.processInfo.systemUptime },
+                                      now: Clock.now,
                                       budget: FinderFolderTuning.probeBudget,
                                       osMajor: ProcessInfo.processInfo.operatingSystemVersion.majorVersion,
                                       identifierOnlyFromMajor: FinderFolderTuning.identifierOnlyFromMajor)
-        let probed = ProcessInfo.processInfo.systemUptime
+        let probed = Clock.now()
         let action = gate.onProbeResult(isDialog: outcome.isDialog, pid: front.pid, now: probed)
         Debug.log(Self.probeSummary(outcome, milliseconds: Int((probed - now) * 1000), action: action))
         if let window = outcome.window {
@@ -260,7 +260,7 @@ final class Remapper {
     /// report that comes after it would have fired is not honoured.
     private func jobFinished(pid: pid_t, jobID: Int, succeeded: Bool) {
         dispatchPrecondition(condition: .onQueue(.main))
-        let now = ProcessInfo.processInfo.systemUptime
+        let now = Clock.now()
         expireStaleJumps(now: now)
         let extra = gate.entries[pid].flatMap { $0.jobID == jobID ? $0.extra : nil }
         guard let followUp = gate.onJobFinished(pid: pid, jobID: jobID, succeeded: succeeded,

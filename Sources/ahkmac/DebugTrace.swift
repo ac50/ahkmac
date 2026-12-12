@@ -74,7 +74,7 @@ private struct DumpWalk {
     let reader: AXElementReader
     let label: String
     let valuesUnder: AXUIElement?
-    let start = ProcessInfo.processInfo.systemUptime
+    let start = Clock.now()
     var nodes = 0
     /// Why the walk ended early, if it did.
     var stop: String?
@@ -88,14 +88,14 @@ private struct DumpWalk {
     mutating func run(_ root: AXUIElement) {
         emit("dump \(label) (pid \(reader.pid as pid_t)) begin")
         visit(root, depth: 0, inValues: false)
-        let ms = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
+        let ms = Clock.elapsedMs(since: start)
         emit("dump \(label) end: \(nodes) nodes, \(ms) ms" + (stop.map { ", truncated: \($0)" } ?? ""))
     }
 
     private mutating func visit(_ node: AXUIElement, depth: Int, inValues: Bool) {
         guard stop == nil else { return }
         if nodes >= FinderFolderTuning.dumpNodes { stop = "node limit"; return }
-        if ProcessInfo.processInfo.systemUptime - start > FinderFolderTuning.dumpBudget { stop = "time budget"; return }
+        if Clock.now() - start > FinderFolderTuning.dumpBudget { stop = "time budget"; return }
         nodes += 1
         let withValues = inValues || (valuesUnder.map { reader.isSame($0, node) } ?? false)
         var line = describe(reader.info(node), "info", Debug.summary)

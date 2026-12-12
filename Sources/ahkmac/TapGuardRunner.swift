@@ -92,13 +92,13 @@ final class TapGuardRunner {
     /// Main thread, from the keyboard tap callback on every event. Only compares a timestamp; at
     /// most once per `activityProbeSpacing` it asks the queue for a probe.
     func noteActivity() {
-        let now = ProcessInfo.processInfo.systemUptime
+        let now = Clock.now()
         guard now - lastActivityDispatch >= TapGuardTuning.activityProbeSpacing else { return }
         lastActivityDispatch = now
         queue.async { [weak self] in
             guard let self else { return }
             // The guard's own limit is the authoritative one; the check above only saves the hop.
-            guard tapGuard.shouldProbeOnActivity(now: Self.uptime()) else { return }
+            guard tapGuard.shouldProbeOnActivity(now: Clock.now()) else { return }
             probeAndApply(trigger: "input activity")
         }
     }
@@ -108,15 +108,20 @@ final class TapGuardRunner {
         queue.async { [weak self] in
             guard let self else { return }
             trace("macOS disabled the keyboard tap (timeout)")
-            drive("the tap timed out") { $0.onTapDisabled(now: Self.uptime()) }
+            drive("the tap timed out") { $0.onTapDisabled(now: Clock.now()) }
         }
     }
+
+    /// The mask of the keyboard tap (main.swift) and of `probe()`: keyboard only, so creating a tap
+    /// with it also checks the permission. With a mask that mixes in mouse buttons, creation could
+    /// succeed as a mouse-only tap.
+    static let keyboardMask: CGEventMask = (1 << CGEventType.keyDown.rawValue) | (1 << CGEventType.keyUp.rawValue)
 
     /// Creates a throwaway active keyboard tap; NULL means ahkmac may no longer intercept input.
     /// The tap is never added to a run loop. Guard queue only, never in the tap callback.
     static func probe() -> Bool {
         guard let p = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .tailAppendEventTap, options: .defaultTap,
-                                        eventsOfInterest: (1 << CGEventType.keyDown.rawValue) | (1 << CGEventType.keyUp.rawValue),
+                                        eventsOfInterest: keyboardMask,
                                         callback: { _, _, e, _ in Unmanaged.passUnretained(e) }, userInfo: nil)
         else { return false }
         CGEvent.tapEnable(tap: p, enable: false); CFMachPortInvalidate(p)   // never added to a run loop
@@ -129,7 +134,7 @@ final class TapGuardRunner {
     private func probeAndApply(trigger: String) {
         if case .stopped = tapGuard.phase { return }
         let ok = Self.probe()
-        let now = Self.uptime()
+        let now = Clock.now()
         if ok != lastProbeResult {
             lastProbeResult = ok
             trace("probe \(ok ? "passed" : "FAILED") (\(trigger)); " + Self.trustSummary())
@@ -168,7 +173,7 @@ final class TapGuardRunner {
     /// Keeps at most one guard-requested probe pending: of two deadlines, the earlier one wins.
     /// Activity, backstop and hint probes run separately and never add a pending one themselves.
     private func schedulePendingProbe(after delay: Double) {
-        let deadline = Self.uptime() + delay
+        let deadline = Clock.now() + delay
         if let pending = pendingDeadline, pending <= deadline { return }
         pendingDeadline = deadline
         pendingTimer.schedule(deadline: .now() + delay)
@@ -190,17 +195,17 @@ final class TapGuardRunner {
     }
 
     private func willSleep() {
-        tapGuard.onSleep(now: Self.uptime())
+        tapGuard.onSleep(now: Clock.now())
         traceQuietPeriod("going to sleep")
     }
 
     private func didWake() {
-        tapGuard.onWake(now: Self.uptime())
+        tapGuard.onWake(now: Clock.now())
         traceQuietPeriod("woke")
     }
 
     private func session(active: Bool) {
-        tapGuard.onSession(active: active, now: Self.uptime())
+        tapGuard.onSession(active: active, now: Clock.now())
         trace("login session \(active ? "active" : "inactive"); phase \(Self.describe(tapGuard.phase))")
     }
 
@@ -222,14 +227,7 @@ final class TapGuardRunner {
             CGEvent.tapEnable(tap: mouseTap, enable: false)
             CFMachPortInvalidate(mouseTap)
         }
-        let message = TapGuard.message(for: reason)
-        log(message)
-        if isatty(STDERR_FILENO) == 0 {
-            // Launched as an app: stderr goes nowhere. A notice does not wait for an answer.
-            _ = CFUserNotificationDisplayNotice(0, CFOptionFlags(kCFUserNotificationStopAlertLevel),
-                                                nil, nil, nil,
-                                                "ahkmac" as CFString, message as CFString, nil)
-        }
+        Feedback.notice(TapGuard.message(for: reason), level: CFOptionFlags(kCFUserNotificationStopAlertLevel))
         DispatchQueue.main.async { exit(3) }
     }
 
@@ -250,10 +248,8 @@ final class TapGuardRunner {
     private func trace(_ message: @autoclosure () -> String) {
         guard Debug.enabled else { return }
         let text = message()
-        Debug.log("tap guard \(Self.format(Self.uptime())): \(text)")
+        Debug.log("tap guard \(Self.format(Clock.now())): \(text)")
     }
-
-    private static func uptime() -> Double { ProcessInfo.processInfo.systemUptime }
 
     private static func format(_ uptime: Double) -> String { String(format: "%.3f", uptime) }
 

@@ -35,7 +35,7 @@ final class FinderSnapshot {
         defer { lock.unlock() }
         guard let snapshot = stored else { return nil }
         return (windows: snapshot.windows, bars: snapshot.bars,
-                age: ProcessInfo.processInfo.systemUptime - snapshot.at)
+                age: Clock.now() - snapshot.at)
     }
 
     /// On `queue`. An empty on-screen list (Finder gone from this Space, or not running) never
@@ -48,7 +48,7 @@ final class FinderSnapshot {
             Debug.log("finder snapshot: Finder is not running; previous snapshot kept")
             return
         }
-        let at = ProcessInfo.processInfo.systemUptime
+        let at = Clock.now()
         let windows = FinderWindowsReader.onScreenWindows(pid: pid)
         guard !windows.isEmpty else {
             Debug.log("finder snapshot: no Finder window on screen; previous snapshot kept")
