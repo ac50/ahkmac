@@ -18,10 +18,17 @@ final class FinderSnapshot {
 
     private init() {}
 
+    /// The one entry point for Finder activity, main thread only: a key press, click or left mouse
+    /// release (the event taps) or an app activation (the NSWorkspace observer) counts when
+    /// `bundleID`, that of the frontmost or activated app, is Finder's.
+    func noteActivity(ifFrontBundleID bundleID: String?) {
+        if bundleID == FinderFolder.finderBundleID { noteFinderActivity() }
+    }
+
     /// Main thread only (the event-tap callback / NSWorkspace notification). Debounced: cancels any
     /// pending capture and schedules a new one `FinderFolderTuning.finderSnapshotDelay` later.
     /// No window list or AX call here.
-    func noteFinderActivity() {
+    private func noteFinderActivity() {
         dispatchPrecondition(condition: .onQueue(.main))
         pending?.cancel()
         let item = DispatchWorkItem { self.capture() }

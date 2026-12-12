@@ -9,7 +9,13 @@ enum FinderPermission: Equatable {
 
 /// Spec 5.4-2 and 5.8: one row per Finder window and tab, read through osascript.
 enum FinderFetch {
-    case rows([FinderRow]), denied, failed(status: Int32, stderr: String), timedOut
+    case rows([FinderRow]), denied, timedOut
+    /// osascript could not be started; the error's description.
+    case launchFailed(String)
+    /// osascript ended with a non-zero status, or by a signal (its number); its stderr.
+    case exited(Int32, String)
+    /// osascript exited 0, but its output is unusable; why.
+    case badOutput(String)
 }
 
 /// Spec 5.4 steps 1–2, 5.6 and 5.8. `permission()` and `fetchRows()` block the caller (up to
@@ -117,7 +123,7 @@ enum FinderQuery {
             try process.run()
         } catch {
             Debug.log("finder fetch: osascript failed to start: \(error.localizedDescription)")
-            return .failed(status: -1, stderr: error.localizedDescription)
+            return .launchFailed(error.localizedDescription)
         }
         // Each pipe is read to its end on its own thread, so a full pipe never stalls osascript.
         let drained = DispatchGroup()
@@ -135,12 +141,12 @@ enum FinderQuery {
         guard process.terminationReason == .exit, status == EXIT_SUCCESS else {
             Debug.log("finder fetch: osascript exited \(status) after \(Clock.elapsedMs(since: start)) ms: \(errors)")
             if errors.contains(String(OSStatus(errAEEventNotPermitted))) { return .denied }
-            return .failed(status: status, stderr: errors)
+            return .exited(status, errors)
         }
         guard let output = String(data: outData.get() ?? Data(), encoding: .utf8) else {
             let message = "osascript output is not valid UTF-8"
             Debug.log("finder fetch: \(message) (\(outData.get()?.count ?? 0) bytes)")
-            return .failed(status: status, stderr: message)
+            return .badOutput(message)
         }
         // osascript ends the output with "\n" after the last row separator; `parseRows` skips
         // that one-field chunk.
@@ -162,7 +168,7 @@ enum FinderQuery {
 
     /// Keeps the target descriptor alive while the C call reads its `aeDesc`.
     private static func determine(askUserIfNeeded: Bool) -> OSStatus {
-        let target = NSAppleEventDescriptor(bundleIdentifier: FinderWindowsReader.finderBundleID)
+        let target = NSAppleEventDescriptor(bundleIdentifier: FinderFolder.finderBundleID)
         return withExtendedLifetime(target) {
             AEDeterminePermissionToAutomateTarget(target.aeDesc, AEEventClass(typeWildCard),
                                                   AEEventID(typeWildCard), askUserIfNeeded)

@@ -120,11 +120,12 @@ final class FinderJumper {
         case .denied:
             Feedback.noticeOnce(.automationDenied)
             throw Halt.loud("osascript: not allowed to control Finder (-1743)")
-        case .failed(status: let status, stderr: let stderr):
-            // Status 0 here means the output was unusable, not that osascript failed.
-            if status == EXIT_SUCCESS { throw Halt.loud("cannot read Finder's folders: \(stderr)") }
-            if status < 0 { throw Halt.loud("cannot run osascript: \(stderr)") }
+        case .launchFailed(let message):
+            throw Halt.loud("cannot run osascript: \(message)")
+        case .exited(let status, let stderr):
             throw Halt.loud("osascript exited \(status): \(stderr)")
+        case .badOutput(let message):
+            throw Halt.loud("cannot read Finder's folders: \(message)")
         case .timedOut:
             Feedback.noticeOnce(.automationMaybeWaiting)
             throw Halt.loud("osascript timed out (maybe waiting for the 'control Finder' prompt)")
@@ -236,7 +237,7 @@ final class FinderJumper {
             let outcome = probeDialog(reader)
             lastReason = outcome.reason
             guard outcome.isDialog, let window = outcome.window, let panel = outcome.candidate else { return nil }
-            return .success(Dialog(pid: job.pid, reader: reader, window: window, panel: panel,
+            return .success(Dialog(reader: reader, window: window, panel: panel,
                                    panelInfo: outcome.candidateInfo,
                                    allowFallback: outcome.reason == .dialog(.identifier),
                                    goToAlreadyOpen: outcome.goToAlreadyOpen))
@@ -276,7 +277,8 @@ final class FinderJumper {
         let index = FinderFolder.nextCycleIndex(previous: cycle?.index, samePanel: sameDialog,
                                                 step: job.step, count: paths.count)
         cycle = (identity: identity, element: dialog.panel, index: index, at: now)
-        let path = FinderFolder.withTrailingSlash(paths[index])
+        // Every path ends in "/" (`FinderOrder.order` keeps only those).
+        let path = paths[index]
         trace.note("target \(index + 1) of \(paths.count) (same dialog: \(sameDialog), step \(job.step)): \(path)")
         return path
     }
@@ -402,7 +404,8 @@ final class FinderJumper {
         case .failure(let failure): throw Halt.loud("clipboard backup failed (\(failure)); it was not touched")
         }
         // 3. The backup can take seconds: check everything again before writing anything.
-        guard dialog.isFrontmost(), probeDialog(dialog.reader).isDialog, dialog.isTarget(match, value: nil) else {
+        guard dialog.isFrontmost(), probeDialog(dialog.reader).isDialog,
+              dialog.targetCheck(match, value: nil).isSatisfied else {
             throw Halt.quiet("re-check after the clipboard backup failed; nothing written")
         }
         // 4. Temporary write; from here on the user's clipboard must be put back. A copy made since
@@ -587,7 +590,6 @@ final class FinderJumper {
 
 /// The dialog found by step 3: W and the candidate panel, used by every later step.
 private struct Dialog {
-    let pid: pid_t
     let reader: AXElementReader
     let window: AXUIElement
     let panel: AXUIElement
@@ -596,6 +598,9 @@ private struct Dialog {
     /// by identifier.
     let allowFallback: Bool
     let goToAlreadyOpen: Bool
+
+    /// The job's app.
+    var pid: pid_t { reader.pid }
 
     func isFrontmost() -> Bool {
         frontmostPid() == pid
@@ -606,18 +611,13 @@ private struct Dialog {
                            allowFallback: allowFallback)
     }
 
-    /// The sheet is re-found, the field has kAXFocused and is the focused element, and (when
-    /// given) it holds `value`.
-    func isTarget(_ match: GoToMatch<AXUIElement>, value: String?) -> Bool {
-        targetCheck(match, value: value).isSatisfied
-    }
-
     /// Spec 5.4 step 9 "closed", with the old elements' read failure.
     func closeCheck(_ match: GoToMatch<AXUIElement>) -> CloseCheck {
         GoToLocator.closeCheck(reader: reader, panel: panel, window: window, match: match)
     }
 
-    /// `isTarget`, naming the part that failed.
+    /// The sheet is re-found, the field has kAXFocused and is the focused element, and (when
+    /// given) it holds `value`; names the part that failed.
     func targetCheck(_ match: GoToMatch<AXUIElement>, value: String?) -> TargetCheck {
         GoToLocator.targetCheck(reader: reader, panel: panel, window: window, match: match,
                                 expectedValue: value)
@@ -672,14 +672,6 @@ private enum JumpKeys {
 
 private func frontmostPid() -> pid_t? {
     NSWorkspace.shared.frontmostApplication?.processIdentifier
-}
-
-/// Spec 5.2 probe, same semantics and budget as at the press.
-private func probeDialog(_ reader: AXElementReader) -> ProbeOutcome<AXUIElement> {
-    DialogProbe.run(reader: reader, now: Clock.now,
-                    budget: FinderFolderTuning.probeBudget,
-                    osMajor: ProcessInfo.processInfo.operatingSystemVersion.majorVersion,
-                    identifierOnlyFromMajor: FinderFolderTuning.identifierOnlyFromMajor)
 }
 
 /// For `--debug`: which rule accepted the path field (one extra AX read).

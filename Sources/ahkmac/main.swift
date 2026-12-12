@@ -205,7 +205,7 @@ _ = NSWorkspace.shared.notificationCenter.addObserver(
     forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
 ) { notification in
     let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-    if app?.bundleIdentifier == FinderWindowsReader.finderBundleID { FinderSnapshot.shared.noteFinderActivity() }
+    FinderSnapshot.shared.noteActivity(ifFrontBundleID: app?.bundleIdentifier)
 }
 
 // SIGINT/SIGTERM: the default disposition terminates the process and the

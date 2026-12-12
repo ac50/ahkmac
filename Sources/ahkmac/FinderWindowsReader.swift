@@ -9,12 +9,9 @@ import Foundation
 /// queue, never from the main thread. It logs only through `Debug.log`; the results, the tab-bar
 /// read's note included, go back to the caller.
 enum FinderWindowsReader {
-    /// Finder's bundle id (`FinderFolder.finderBundleID`).
-    static var finderBundleID: String { FinderFolder.finderBundleID }
-
     /// Finder's process, nil when it is not running.
     static func finderPID() -> pid_t? {
-        NSRunningApplication.runningApplications(withBundleIdentifier: finderBundleID)
+        NSRunningApplication.runningApplications(withBundleIdentifier: FinderFolder.finderBundleID)
             .first { !$0.isTerminated }?.processIdentifier
     }
 

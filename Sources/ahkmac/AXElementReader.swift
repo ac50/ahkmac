@@ -157,6 +157,15 @@ struct AXElementReader: AXTreeReader {
     }
 }
 
+/// Spec 5.2 probe with its budget: the press (`Remapper`) and the jump's re-checks
+/// (`FinderJumper`) run this same one.
+func probeDialog(_ reader: AXElementReader) -> ProbeOutcome<AXUIElement> {
+    DialogProbe.run(reader: reader, now: Clock.now,
+                    budget: FinderFolderTuning.probeBudget,
+                    osMajor: ProcessInfo.processInfo.operatingSystemVersion.majorVersion,
+                    identifierOnlyFromMajor: FinderFolderTuning.identifierOnlyFromMajor)
+}
+
 extension AXRect {
     /// The rect's origin and size as they are (not standardized).
     init(_ rect: CGRect) {

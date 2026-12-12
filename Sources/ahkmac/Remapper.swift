@@ -89,7 +89,7 @@ final class Remapper {
         switch type {
         case .keyDown:
             let front = frontmostApp()
-            noteIfFinder(front)
+            FinderSnapshot.shared.noteActivity(ifFrontBundleID: front?.bundleID)
             return handleKeyDown(event, front: front)
         case .keyUp:
             let keyCode = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
@@ -111,20 +111,14 @@ final class Remapper {
     func handleMouse(type: CGEventType) {
         switch type {
         case .leftMouseDown, .rightMouseDown:
-            noteIfFinder(frontmostApp())
+            FinderSnapshot.shared.noteActivity(ifFrontBundleID: frontmostApp()?.bundleID)
             engine.reset()
         case .leftMouseUp:
             // After a drag (moving a window, reordering tabs) or a tab click has finished.
-            noteIfFinder(frontmostApp())
+            FinderSnapshot.shared.noteActivity(ifFrontBundleID: frontmostApp()?.bundleID)
         default:
             break
         }
-    }
-
-    /// Spec 5.8, remembered Finder state: a key press, click or left mouse release while Finder is
-    /// frontmost schedules a debounced snapshot. Only the debounce runs here, no window list or AX call.
-    private func noteIfFinder(_ front: (pid: pid_t, bundleID: String?)?) {
-        if front?.bundleID == FinderWindowsReader.finderBundleID { FinderSnapshot.shared.noteFinderActivity() }
     }
 
     private func handleKeyDown(_ event: CGEvent, front: (pid: pid_t, bundleID: String?)?) -> Unmanaged<CGEvent>? {
@@ -205,7 +199,7 @@ final class Remapper {
             return isAutorepeat && keyHeldSwallowed ? nil : Unmanaged.passUnretained(event)
         }
         let decision = gate.onKeyDown(isAutorepeat: isAutorepeat, keyHeldSwallowed: keyHeldSwallowed,
-                                      frontIsFinder: front.bundleID == FinderWindowsReader.finderBundleID,
+                                      frontIsFinder: front.bundleID == FinderFolder.finderBundleID,
                                       pid: front.pid, now: now)
         if !isAutorepeat {
             Debug.log("finder-folder press: \(front.bundleID ?? "no bundle ID") (pid \(front.pid)), gate \(decision)")
@@ -217,11 +211,7 @@ final class Remapper {
         case .probe: break
         }
 
-        let outcome = DialogProbe.run(reader: AXElementReader(pid: front.pid),
-                                      now: Clock.now,
-                                      budget: FinderFolderTuning.probeBudget,
-                                      osMajor: ProcessInfo.processInfo.operatingSystemVersion.majorVersion,
-                                      identifierOnlyFromMajor: FinderFolderTuning.identifierOnlyFromMajor)
+        let outcome = probeDialog(AXElementReader(pid: front.pid))
         let probed = Clock.now()
         let action = gate.onProbeResult(isDialog: outcome.isDialog, pid: front.pid, now: probed)
         Debug.log(Self.probeSummary(outcome, milliseconds: Int((probed - now) * 1000), action: action))
