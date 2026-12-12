@@ -296,20 +296,24 @@ final class FinderJumper {
             }
             trace.note("Go To Folder already open (probe): \(reused == nil ? "not found" : "found")")
             found = reused
-        } else if let open = dialog.locate(baseline: nil) {
-            // The probe does not scan a standalone panel's children, so it can miss an open sheet.
-            found = open
-            trace.note("Go To Folder already open: found before ⌘⇧G")
         } else {
-            trace.note("before ⌘⇧G: \(dialog.focusNote(field: nil))")
-            guard let baseline = GoToLocator.sheetChildren(reader: dialog.reader, of: dialog.panel) else {
-                throw Halt.quiet("cannot read the panel's sheets for the baseline; no key sent")
-            }
-            guard dialog.isFrontmost() else { throw Halt.quiet("frontmost app changed before ⌘⇧G") }
-            EventSynthesis.postChord(JumpKeys.goTo, source: source)
-            trace.note("sent ⌘⇧G (baseline: \(baseline.count) sheet(s))")
-            found = poll(every: FinderFolderTuning.pollInterval, for: FinderFolderTuning.goToWaitMax) {
-                dialog.locate(baseline: baseline)
+            // The probe does not scan a standalone panel's children, so it can miss an open sheet:
+            // an open one is reused (no ⌘⇧G); the same read of the children gives the baseline.
+            let before = dialog.locateOrBaseline()
+            if let open = before.match {
+                found = open
+                trace.note("Go To Folder already open: found before ⌘⇧G")
+            } else {
+                trace.note("before ⌘⇧G: \(dialog.focusNote(field: nil))")
+                guard let baseline = before.baseline else {
+                    throw Halt.quiet("cannot read the panel's sheets for the baseline; no key sent")
+                }
+                guard dialog.isFrontmost() else { throw Halt.quiet("frontmost app changed before ⌘⇧G") }
+                EventSynthesis.postChord(JumpKeys.goTo, source: source)
+                trace.note("sent ⌘⇧G (baseline: \(baseline.count) sheet(s))")
+                found = poll(every: FinderFolderTuning.pollInterval, for: FinderFolderTuning.goToWaitMax) {
+                    dialog.locate(baseline: baseline)
+                }
             }
         }
         Debug.dump(pid: dialog.pid, root: dialog.panel, label: "go-to", valuesUnder: found?.sheet)
@@ -428,12 +432,11 @@ final class FinderJumper {
         default:
             break
         }
-        trace.note("before ⌘A ⌘V: \(dialog.focusNote(field: match.field))")
-        let focusCheck = dialog.targetCheck(match, value: nil)
-        guard focusCheck.isSatisfied else {
-            throw Halt.quiet("focus check before ⌘A failed (\(describe(focusCheck))); nothing pasted")
+        if let failure = dialog.preKeyFailure(match, value: nil, before: "⌘A ⌘V", trace: trace) {
+            let reason = failure == Dialog.frontmostChanged ? "frontmost app changed before ⌘A"
+                                                            : "focus check before ⌘A failed (\(failure))"
+            throw Halt.quiet(reason + "; nothing pasted")
         }
-        guard dialog.isFrontmost() else { throw Halt.quiet("frontmost app changed before ⌘A; nothing pasted") }
         EventSynthesis.postChord(JumpKeys.selectAll, source: source)
         EventSynthesis.postChord(JumpKeys.paste, source: source)
         trace.note("paste: sent ⌘A ⌘V")
@@ -479,41 +482,31 @@ final class FinderJumper {
         Thread.sleep(forTimeInterval: FinderFolderTuning.preReturnDelay)
     }
 
-    /// Spec 5.4 step 8: the full pre-key check the second Return also uses (the sheet is
-    /// re-found, the field is focused and is the focused element, and holds the path), then the
-    /// frontmost pid last. A failure is always logged, naming the part, without a beep.
-    private func checkBeforeReturn(_ path: String, _ dialog: Dialog, _ match: GoToMatch<AXUIElement>,
-                                   _ trace: Trace) throws {
-        trace.note("before Return: \(dialog.focusNote(field: match.field))")
-        let check = dialog.targetCheck(match, value: path)
-        guard check.isSatisfied else { throw Halt.logged("no Return: \(describe(check))") }
-        guard dialog.isFrontmost() else { throw Halt.logged("no Return: the frontmost app changed") }
-    }
-
-    /// Spec 5.4 steps 8–9: the step 8 check right before Return, then wait for the sheet to
-    /// close. A second Return only after the full re-check; failing that, AXPress the sheet's
-    /// close button.
+    /// Spec 5.4 steps 8–9: the step 8 check right before Return (`preKeyFailure` with the path:
+    /// the sheet is re-found, the field is focused and is the focused element and holds the path,
+    /// then the frontmost pid last; a failure is always logged, naming the part, without a beep),
+    /// then wait for the sheet to close. A second Return only after the same full re-check;
+    /// failing that, AXPress the sheet's close button.
     private func pressReturn(_ path: String, _ dialog: Dialog, _ match: GoToMatch<AXUIElement>,
                              _ trace: Trace) throws {
-        try checkBeforeReturn(path, dialog, match, trace)
+        if let failure = dialog.preKeyFailure(match, value: path, before: "Return", trace: trace) {
+            throw Halt.logged("no Return: \(failure)")
+        }
         EventSynthesis.postChord(JumpKeys.enter, source: source)
         trace.note("sent Return")
         if waitForClose(dialog, match, trace) {
             trace.note("Go To Folder closed")
             return
         }
-        trace.note("before the second Return: \(dialog.focusNote(field: match.field))")
-        let recheck = dialog.targetCheck(match, value: path)
-        if recheck.isSatisfied, dialog.isFrontmost() {
+        if let failure = dialog.preKeyFailure(match, value: path, before: "the second Return", trace: trace) {
+            trace.note("not closed yet; re-check failed (\(failure)), no second Return")
+        } else {
             EventSynthesis.postChord(JumpKeys.enter, source: source)
             trace.note("not closed yet; re-check passed, sent Return once more")
             if waitForClose(dialog, match, trace) {
                 trace.note("Go To Folder closed after the second Return")
                 return
             }
-        } else {
-            let why = recheck.isSatisfied ? "the frontmost app changed" : describe(recheck)
-            trace.note("not closed yet; re-check failed (\(why)), no second Return")
         }
         // A sheet that closed just after the wait is a success, not a missing close button.
         let late = dialog.closeCheck(match)
@@ -611,6 +604,12 @@ private struct Dialog {
                            allowFallback: allowFallback)
     }
 
+    /// Before ⌘⇧G: `locate(baseline: nil)`, and when that finds nothing the baseline
+    /// (`GoToLocator.sheetChildren`), with one read of the panel's children.
+    func locateOrBaseline() -> (match: GoToMatch<AXUIElement>?, baseline: [AXUIElement]?) {
+        GoToLocator.locateOrBaseline(reader: reader, panel: panel, window: window, allowFallback: allowFallback)
+    }
+
     /// Spec 5.4 step 9 "closed", with the old elements' read failure.
     func closeCheck(_ match: GoToMatch<AXUIElement>) -> CloseCheck {
         GoToLocator.closeCheck(reader: reader, panel: panel, window: window, match: match)
@@ -621,6 +620,22 @@ private struct Dialog {
     func targetCheck(_ match: GoToMatch<AXUIElement>, value: String?) -> TargetCheck {
         GoToLocator.targetCheck(reader: reader, panel: panel, window: window, match: match,
                                 expectedValue: value)
+    }
+
+    /// What `preKeyFailure` returns when only the frontmost app changed.
+    static let frontmostChanged = "the frontmost app changed"
+
+    /// The pre-key check (spec 5.4 steps 8–9, 5.5 step 5): the focus noted for `--debug` as
+    /// "before `key`", then `targetCheck`, then the frontmost pid last. nil when it passed:
+    /// the caller then posts the key at once, with nothing in between. Otherwise why not: the
+    /// failed part (`describe`), or `frontmostChanged`.
+    func preKeyFailure(_ match: GoToMatch<AXUIElement>, value: String?, before key: String,
+                       trace: Trace) -> String? {
+        trace.note("before \(key): \(focusNote(field: match.field))")
+        let check = targetCheck(match, value: value)
+        guard check.isSatisfied else { return describe(check) }
+        guard isFrontmost() else { return Self.frontmostChanged }
+        return nil
     }
 
     /// For `--debug` (calibration, spec 5.0): the focused element as the pre-key checks read it,
