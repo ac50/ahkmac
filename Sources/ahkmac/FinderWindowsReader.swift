@@ -8,8 +8,8 @@ import Foundation
 /// The merge is `FinderOrder.order` (Core). Call from the action queue or the Finder snapshot
 /// queue, never from the main thread. Results go to `Debug.log` only.
 enum FinderWindowsReader {
-    /// Finder's bundle id; the one place it is spelled out.
-    static let finderBundleID = "com.apple.finder"
+    /// Finder's bundle id (`FinderFolder.finderBundleID`).
+    static var finderBundleID: String { FinderFolder.finderBundleID }
 
     /// Finder's process, nil when it is not running.
     static func finderPID() -> pid_t? {

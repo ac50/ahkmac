@@ -5,7 +5,7 @@ public enum TapGuardTuning {
     public static let backstopInterval = 3.0         // periodic probe
     public static let hintBurst: [Double] = [0, 0.25, 0.5, 1, 2]   // probes after a permission-change hint
     public static let confirmAfter = 1.0             // second failed probe must be at least this long after the first
-    public static let quietAfterWake = 15.0          // never conclude "revoked" this soon after wake
+    public static let quietAfterWake = 15.0          // never conclude "revoked" this soon after sleep, wake or a session switch back
     public static let reenableBudget = 3             // at most this many re-enables...
     public static let reenableWindow = 60.0          // ...per this many seconds; the next tapDisabled then stops
 }
@@ -16,8 +16,9 @@ public enum TapGuardTuning {
 /// sending tapDisabled, and then drops every masked key and click system-wide. The trust APIs can
 /// keep answering "trusted"; the reliable signal is a probe (creating a throwaway tap fails).
 /// Disabling is fast and reversible (first failed probe); stopping is slow and final (a second
-/// failure at least `confirmAfter` later). No verdict is reached within `quietAfterWake` of a wake
-/// or while the login session is inactive, and failures in those times don't count toward one.
+/// failure at least `confirmAfter` later). No verdict is reached within `quietAfterWake` of a sleep,
+/// a wake or the login session becoming active again, or while the session is inactive, and failures
+/// in those times don't count toward one.
 /// Only a passing probe re-enables the tap. Pure state machine; the glue drives it on one queue.
 public struct TapGuard {
     public enum StopReason: Equatable { case accessRevoked, keepsTimingOut }
@@ -27,7 +28,8 @@ public struct TapGuard {
 
     public private(set) var phase: Phase = .active
     private var lastActivityProbe: Double?
-    private var lastWake: Double?
+    /// Start of the latest quiet period: the last sleep, wake or session reactivation.
+    private var quietSince: Double?
     private var sessionActive = true
     private var reenables: [Double] = []
 
@@ -80,11 +82,19 @@ public struct TapGuard {
     }
 
     public mutating func onWake(now: Double) {
-        lastWake = now
+        quietSince = now
     }
 
+    /// Uptime stops during sleep, so the quiet period starts at sleep too: a probe that runs on
+    /// wake, before the wake is reported, already falls inside it.
+    public mutating func onSleep(now: Double) {
+        quietSince = now
+    }
+
+    /// Coming back to the session (fast user switch) starts the same quiet period as a wake.
     public mutating func onSession(active: Bool, now: Double) {
         sessionActive = active
+        if active { quietSince = now }
     }
 
     public static func message(for reason: StopReason) -> String {
@@ -96,11 +106,11 @@ public struct TapGuard {
         }
     }
 
-    /// A failed probe counts toward "revoked" only while the session is active and outside the post-wake quiet period.
+    /// A failed probe counts toward "revoked" only while the session is active and outside the quiet period.
     private func verdictAllowed(now: Double) -> Bool {
         guard sessionActive else { return false }
-        guard let wake = lastWake else { return true }
-        return now - wake >= TapGuardTuning.quietAfterWake
+        guard let start = quietSince else { return true }
+        return now - start >= TapGuardTuning.quietAfterWake
     }
 
     /// Re-enables within the last reenableWindow seconds.

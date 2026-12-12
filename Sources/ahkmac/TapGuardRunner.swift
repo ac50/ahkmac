@@ -81,10 +81,8 @@ final class TapGuardRunner {
         forward(accessibility, from: DistributedNotificationCenter.default()) { $0.hint(accessibility.rawValue) }
 
         let workspace = NSWorkspace.shared.notificationCenter
-        // Uptime stops during sleep, so recording the sleep as a wake as well puts a probe that runs
-        // on wake, before didWake reaches the queue, inside the post-wake quiet period already.
-        forward(NSWorkspace.willSleepNotification, from: workspace) { $0.wake("going to sleep") }
-        forward(NSWorkspace.didWakeNotification, from: workspace) { $0.wake("woke") }
+        forward(NSWorkspace.willSleepNotification, from: workspace) { $0.willSleep() }
+        forward(NSWorkspace.didWakeNotification, from: workspace) { $0.didWake() }
         forward(NSWorkspace.sessionDidBecomeActiveNotification, from: workspace) { $0.session(active: true) }
         forward(NSWorkspace.sessionDidResignActiveNotification, from: workspace) { $0.session(active: false) }
 
@@ -191,17 +189,23 @@ final class TapGuardRunner {
         }
     }
 
-    private func wake(_ event: String) {
+    private func willSleep() {
+        tapGuard.onSleep(now: Self.uptime())
+        traceQuietPeriod("going to sleep")
+    }
+
+    private func didWake() {
         tapGuard.onWake(now: Self.uptime())
-        trace("\(event): no verdict for \(TapGuardTuning.quietAfterWake) s; phase \(Self.describe(tapGuard.phase))")
+        traceQuietPeriod("woke")
     }
 
     private func session(active: Bool) {
-        let now = Self.uptime()
-        tapGuard.onSession(active: active, now: now)
-        // Coming back from a fast user switch gets the same quiet period as a wake.
-        if active { tapGuard.onWake(now: now) }
+        tapGuard.onSession(active: active, now: Self.uptime())
         trace("login session \(active ? "active" : "inactive"); phase \(Self.describe(tapGuard.phase))")
+    }
+
+    private func traceQuietPeriod(_ event: String) {
+        trace("\(event): no verdict for \(TapGuardTuning.quietAfterWake) s; phase \(Self.describe(tapGuard.phase))")
     }
 
     /// Final: releases both taps, tells the user and exits with code 3, falling back to `_exit`

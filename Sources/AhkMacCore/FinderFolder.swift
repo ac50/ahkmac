@@ -13,6 +13,9 @@ public struct FlagError: Error, Equatable {
 }
 
 public enum FinderFolder {
+    /// Finder's bundle id; the one place it is spelled out.
+    public static let finderBundleID = "com.apple.finder"
+
     public static func withTrailingSlash(_ path: String) -> String {
         path.hasSuffix("/") ? path : path + "/"
     }

@@ -68,18 +68,43 @@ final class TapGuardTests: XCTestCase {
             XCTAssertEqual(fail(at: t), [.probe(after: 1.0)])
         }
         XCTAssertEqual(g.phase, .suspended(firstFailure: nil))
+        // Back in the session: the quiet period runs first, then two failures are needed.
         g.onSession(active: true, now: 30.5)
         XCTAssertEqual(fail(at: 31), [.probe(after: 1.0)])
-        XCTAssertEqual(g.phase, .suspended(firstFailure: 31))
-        XCTAssertEqual(fail(at: 32), [.stop(.accessRevoked)])
+        XCTAssertEqual(g.phase, .suspended(firstFailure: nil))
+        let quietEnd = 30.5 + T.quietAfterWake
+        XCTAssertEqual(fail(at: quietEnd), [.probe(after: 1.0)])
+        XCTAssertEqual(g.phase, .suspended(firstFailure: quietEnd))
+        XCTAssertEqual(fail(at: quietEnd + 1), [.stop(.accessRevoked)])
     }
     func testFailureWhileSwitchedOutRestartsConfirmation() {
         _ = fail(at: 1)
         g.onSession(active: false, now: 1.5)
         XCTAssertEqual(fail(at: 2.5), [.probe(after: 1.0)])
         g.onSession(active: true, now: 3)
-        XCTAssertEqual(fail(at: 3.5), [.probe(after: 1.0)])
-        XCTAssertEqual(g.phase, .suspended(firstFailure: 3.5))
+        // The failure at 1 no longer counts: the first one after the quiet period starts over.
+        XCTAssertEqual(fail(at: 3 + T.quietAfterWake), [.probe(after: 1.0)])
+        XCTAssertEqual(g.phase, .suspended(firstFailure: 3 + T.quietAfterWake))
+    }
+    func testSessionReactivationStartsQuietPeriod() {
+        g.onSession(active: false, now: 10)
+        g.onSession(active: true, now: 20)
+        let quietEnd = 20 + T.quietAfterWake
+        XCTAssertEqual(fail(at: 20), [.disableTap, .probe(after: 1.0)])
+        for t in stride(from: 20.5, to: quietEnd, by: 0.5) {
+            XCTAssertEqual(fail(at: t), [.probe(after: 1.0)], "at \(t)")
+        }
+        XCTAssertEqual(g.phase, .suspended(firstFailure: nil))
+        XCTAssertEqual(fail(at: quietEnd), [.probe(after: 1.0)])
+        XCTAssertEqual(fail(at: quietEnd + 1), [.stop(.accessRevoked)])
+    }
+    func testSleepStartsQuietPeriod() {
+        g.onSleep(now: 100)
+        XCTAssertEqual(fail(at: 100), [.disableTap, .probe(after: 1.0)])
+        XCTAssertEqual(fail(at: 114.9), [.probe(after: 1.0)])
+        XCTAssertEqual(g.phase, .suspended(firstFailure: nil))
+        XCTAssertEqual(fail(at: 115), [.probe(after: 1.0)])
+        XCTAssertEqual(g.phase, .suspended(firstFailure: 115))
     }
 
     func testFourthTimeoutWithinWindowStops() {
