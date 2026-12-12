@@ -80,6 +80,40 @@ public enum GoToLocator {
         }
     }
 
+    /// Before ⌘⇧G: `locate(baseline: nil)` and, when it finds nothing, `sheetChildren`, with one
+    /// read of the panel's children. `match` is what `locate` returns; `baseline` is what
+    /// `sheetChildren` returns when `match` is nil, and nil when there is a match (no ⌘⇧G follows).
+    public static func locateOrBaseline<R: AXTreeReader>(reader: R, panel: R.Node, window: R.Node, allowFallback: Bool)
+        -> (match: GoToMatch<R.Node>?, baseline: [R.Node]?) {
+        // `findSheet`'s first candidate. A Go To sheet found there ends `locate`, field or not,
+        // and so does a failed read; the children are then read for the baseline only.
+        var searchChildren = true
+        do {
+            if let focused = try focusedGoTo(reader, panel, window) {
+                searchChildren = false
+                if let field = try pathField(reader, in: focused, allowFallback: allowFallback) {
+                    return (GoToMatch(sheet: focused, field: field, byIdentifier: true), nil)
+                }
+            }
+        } catch {
+            searchChildren = false
+        }
+        guard let kids = try? reader.children(panel).get() ?? [] else { return (nil, nil) }
+        var sheets: [R.Node] = []
+        for kid in kids {
+            guard let kidInfo = try? info(reader, kid) else { return (nil, nil) }
+            if kidInfo.role == AXNames.sheet { sheets.append(kid) }
+            // `findSheet` takes the first GoToWindow child; `locate` ends with that sheet's field.
+            if searchChildren, kidInfo.identifier == AXNames.goToWindow {
+                searchChildren = false
+                if let field = try? pathField(reader, in: kid, allowFallback: allowFallback) {
+                    return (GoToMatch(sheet: kid, field: field, byIdentifier: true), nil)
+                }
+            }
+        }
+        return (nil, sheets)
+    }
+
     /// Spec 5.4 steps 8–9 and 5.5 steps 3 and 5: the sheet is re-found, the field has
     /// `kAXFocused`, the focused element is the field (same element, or a `PathTextField` of the
     /// field's process) and, when given, the field still holds `expectedValue`. Any missing or
@@ -155,11 +189,7 @@ public enum GoToLocator {
     /// baseline, the first AXSheet child of the panel absent from the baseline.
     private static func findSheet<R: AXTreeReader>(_ r: R, _ panel: R.Node, _ window: R.Node, baseline: [R.Node]?,
                                                    allowFallback: Bool) throws -> (sheet: R.Node, byIdentifier: Bool)? {
-        if let focused = try r.focusedWindow().get(),
-           try info(r, focused).identifier == AXNames.goToWindow,
-           try isUnder(r, focused, panel, window) {
-            return (sheet: focused, byIdentifier: true)
-        }
+        if let focused = try focusedGoTo(r, panel, window) { return (sheet: focused, byIdentifier: true) }
         var fresh: R.Node?
         for kid in try r.children(panel).get() ?? [] {
             let kidInfo = try info(r, kid)
@@ -171,6 +201,15 @@ public enum GoToLocator {
         }
         guard allowFallback, let fresh else { return nil }
         return (sheet: fresh, byIdentifier: false)
+    }
+
+    /// The app's focused window when it is a `GoToWindow` sheet within `parentHops` of the panel or W.
+    private static func focusedGoTo<R: AXTreeReader>(_ r: R, _ panel: R.Node, _ window: R.Node) throws -> R.Node? {
+        guard let focused = try r.focusedWindow().get(),
+              try info(r, focused).identifier == AXNames.goToWindow,
+              try isUnder(r, focused, panel, window)
+        else { return nil }
+        return focused
     }
 
     private static func isUnder<R: AXTreeReader>(_ r: R, _ node: R.Node, _ panel: R.Node,

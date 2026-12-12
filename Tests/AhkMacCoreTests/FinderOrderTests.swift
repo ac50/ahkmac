@@ -4,7 +4,7 @@ import XCTest
 final class FinderOrderTests: XCTestCase {
     private let F = AXRect(x: 100, y: 100, width: 800, height: 600)
     private let F2 = AXRect(x: 300, y: 250, width: 700, height: 500)
-    private let M = AXRect(x: 0, y: 1000, width: 500, height: 400)      // matches no on-screen window
+    private let M = AXRect(x: 0, y: 1000, width: 500, height: 400)      // matches no window used for ordering
     private let fs = String(FinderOrder.fieldSeparator), rs = String(FinderOrder.rowSeparator)
 
     private func row(_ index: Int, _ id: Int?, _ bounds: AXRect?, _ name: String, _ path: String?) -> FinderRow {
@@ -78,14 +78,14 @@ final class FinderOrderTests: XCTestCase {
     }
 
     func testUserScenarioVisibleTabFirstThenBarOrder() {
-        let r = FinderOrder.order(rows: userRows, screen: [ScreenWindow(number: 14, frame: F)],
+        let r = FinderOrder.order(rows: userRows, windows: [ScreenWindow(number: 14, frame: F)],
                                   tabBars: [bar(F, ["xx0", "xx1", "xx2", "a", "xx", "b"], selected: 4)])
         XCTAssertEqual(r.paths, ["/Users/xx/", "/p/b/", "/p/xx0/", "/p/xx1/", "/p/xx2/", "/p/a/"])
         XCTAssertFalse(r.notes.isEmpty)
     }
 
     func testTwoWindowsCurrentTabsFirst() {
-        let r = FinderOrder.order(rows: twoWindowRows, screen: twoWindowScreen,
+        let r = FinderOrder.order(rows: twoWindowRows, windows: twoWindowScreen,
                                   tabBars: [bar(F2, ["q1", "q2"], selected: 1), bar(F, ["p1", "p2"], selected: 0)])
         XCTAssertEqual(r.paths, ["/p1/", "/q2/", "/p2/", "/q1/"])
     }
@@ -95,26 +95,26 @@ final class FinderOrderTests: XCTestCase {
         let rows = [row(1, 201, F, "q1", "/q1/"), row(2, 102, F, "p2", "/p2/"),
                     row(3, 202, F, "q2", "/q2/"), row(4, 101, F, "p1", "/p1/")]
         let screen = [ScreenWindow(number: 101, frame: F), ScreenWindow(number: 202, frame: F)]
-        let r = FinderOrder.order(rows: rows, screen: screen,
+        let r = FinderOrder.order(rows: rows, windows: screen,
                                   tabBars: [bar(F, ["q1", "q2"], selected: 1), bar(F, ["p1", "p2"], selected: 0)])
         XCTAssertEqual(r.paths, ["/p1/", "/q2/", "/p2/", "/q1/"])
         // Same, visible tabs found by title (no id matches the window numbers).
         let noIds = rows.map { row($0.index, nil, $0.bounds, $0.name, $0.path) }
-        let t = FinderOrder.order(rows: noIds, screen: screen,
+        let t = FinderOrder.order(rows: noIds, windows: screen,
                                   tabBars: [bar(F, ["p1", "p2"], selected: 0), bar(F, ["q1", "q2"], selected: 1)])
         XCTAssertEqual(t.paths, ["/p1/", "/q2/", "/p2/", "/q1/"])
     }
 
     func testNoTabBarsBackgroundInAppleScriptOrder() {
-        let r = FinderOrder.order(rows: twoWindowRows, screen: twoWindowScreen, tabBars: [])
+        let r = FinderOrder.order(rows: twoWindowRows, windows: twoWindowScreen, tabBars: [])
         XCTAssertEqual(r.paths, ["/p1/", "/q2/", "/p2/", "/q1/"])
-        let u = FinderOrder.order(rows: userRows, screen: [ScreenWindow(number: 14, frame: F)], tabBars: [])
+        let u = FinderOrder.order(rows: userRows, windows: [ScreenWindow(number: 14, frame: F)], tabBars: [])
         XCTAssertEqual(u.paths, ["/Users/xx/", "/p/xx1/", "/p/xx0/", "/p/xx2/", "/p/a/", "/p/b/"])
     }
 
     func testNoScreenFallsBackToAppleScriptOrder() {
         let rows = twoWindowRows + [row(5, 300, F, "dup", "/q1/"), row(6, nil, nil, "Recents", nil)]
-        let r = FinderOrder.order(rows: rows, screen: [], tabBars: [bar(F, ["p1", "p2"], selected: 0)])
+        let r = FinderOrder.order(rows: rows, windows: [], tabBars: [bar(F, ["p1", "p2"], selected: 0)])
         XCTAssertEqual(r.paths, ["/q1/", "/p2/", "/q2/", "/p1/"])
     }
 
@@ -174,7 +174,7 @@ final class FinderOrderTests: XCTestCase {
         // no tab bar.
         let chosen = FinderOrder.windowsForOrdering(onScreen: [], remembered: [], all: [w(14)], rowIDs: userRowIDs)
         XCTAssertEqual(chosen.source, .all)
-        let r = FinderOrder.order(rows: userRows, screen: chosen.windows, tabBars: [])
+        let r = FinderOrder.order(rows: userRows, windows: chosen.windows, tabBars: [])
         XCTAssertEqual(r.paths.first, "/Users/xx/")
         XCTAssertEqual(r.paths, ["/Users/xx/", "/p/xx1/", "/p/xx0/", "/p/xx2/", "/p/a/", "/p/b/"])
     }
@@ -187,7 +187,7 @@ final class FinderOrderTests: XCTestCase {
                                                     rowIDs: Set(userRows.compactMap { $0.id }))
         XCTAssertEqual(chosen.windows, [w(14)])
         XCTAssertEqual(chosen.source, .remembered)
-        let r = FinderOrder.order(rows: userRows, screen: chosen.windows, tabBars: [rememberedBar])
+        let r = FinderOrder.order(rows: userRows, windows: chosen.windows, tabBars: [rememberedBar])
         XCTAssertEqual(r.paths, ["/Users/xx/", "/p/b/", "/p/xx0/", "/p/xx1/", "/p/xx2/", "/p/a/"])
     }
 
@@ -232,13 +232,13 @@ final class FinderOrderTests: XCTestCase {
         let rows = [row(1, 501, near, "a", "/a/"), row(2, 502, near, "b", "/b/"), row(3, nil, near, "c", "/c/")]
         let tabBar = TabBar(frame: AXRect(x: 100.5, y: 100, width: 800, height: 599.5), title: "b",
                             tabs: ["a", "b", "c"], selected: 1)
-        let r = FinderOrder.order(rows: rows, screen: [ScreenWindow(number: 77, frame: F)], tabBars: [tabBar])
+        let r = FinderOrder.order(rows: rows, windows: [ScreenWindow(number: 77, frame: F)], tabBars: [tabBar])
         XCTAssertEqual(r.paths, ["/b/", "/c/", "/a/"])
     }
 
     func testDuplicateNamesKeepEveryFolder() {
         let rows = [row(1, 2, F, "src", "/y/src/"), row(2, 9, F, "top", "/top/"), row(3, 4, F, "src", "/x/src/")]
-        let r = FinderOrder.order(rows: rows, screen: [ScreenWindow(number: 9, frame: F)],
+        let r = FinderOrder.order(rows: rows, windows: [ScreenWindow(number: 9, frame: F)],
                                   tabBars: [bar(F, ["top", "src", "src"], selected: 0)])
         XCTAssertEqual(r.paths, ["/top/", "/y/src/", "/x/src/"])
         XCTAssertEqual(r.paths.filter { $0 == "/x/src/" }.count, 1)
@@ -247,7 +247,7 @@ final class FinderOrderTests: XCTestCase {
 
     func testRowsWithoutPathParticipateButAreDropped() {
         let rows = [row(1, 21, F, "a", "/a/"), row(2, 22, F, "Recents", nil), row(3, 23, F, "b", "/b/")]
-        let r = FinderOrder.order(rows: rows, screen: [ScreenWindow(number: 22, frame: F)],
+        let r = FinderOrder.order(rows: rows, windows: [ScreenWindow(number: 22, frame: F)],
                                   tabBars: [bar(F, ["a", "Recents", "b"], selected: 1)])
         XCTAssertEqual(r.paths, ["/b/", "/a/"])
     }
@@ -255,7 +255,7 @@ final class FinderOrderTests: XCTestCase {
     func testOffScreenWindowRowsGoLast() {
         let rows = [row(1, 31, M, "m", "/m/"), row(2, 32, F, "x", "/x/"),
                     row(3, nil, nil, "n", "/n/"), row(4, 33, F, "y", "/y/")]
-        let r = FinderOrder.order(rows: rows, screen: [ScreenWindow(number: 33, frame: F)],
+        let r = FinderOrder.order(rows: rows, windows: [ScreenWindow(number: 33, frame: F)],
                                   tabBars: [bar(F, ["x", "y"], selected: 1)])
         XCTAssertEqual(r.paths, ["/y/", "/x/", "/m/", "/n/"])
     }
@@ -267,7 +267,7 @@ final class FinderOrderTests: XCTestCase {
         XCTAssertEqual(FinderOrder.normalize(nfd), FinderOrder.normalize(nfc))
         // Tab title with NBSP still finds its row (otherwise "/ic/" would fall to the end).
         let rows = [row(1, 41, F, "v", "/v/"), row(2, 42, F, "zeta", "/z/"), row(3, 43, F, "iCloud Drive", "/ic/")]
-        let r = FinderOrder.order(rows: rows, screen: [ScreenWindow(number: 41, frame: F)],
+        let r = FinderOrder.order(rows: rows, windows: [ScreenWindow(number: 41, frame: F)],
                                   tabBars: [bar(F, ["v", "iCloud\u{00A0}Drive", "zeta"], selected: 0)])
         XCTAssertEqual(r.paths, ["/v/", "/ic/", "/z/"])
     }

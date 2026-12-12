@@ -142,16 +142,16 @@ final class FinderJumper {
         var onScreen: [ScreenWindow] = []
         var all: [ScreenWindow] = []
         var remembered: (windows: [ScreenWindow], bars: [TabBar], age: TimeInterval)?
-        var screen: [ScreenWindow] = []
+        var windows: [ScreenWindow] = []
         var windowSource = FinderOrder.WindowSource.none
         var bars: [TabBar] = []
         var barsNote = "tab bars: not read, Finder is not running"
         if let pid = FinderWindowsReader.finderPID() {
             (onScreen, all) = FinderWindowsReader.screenWindows(pid: pid)
             remembered = FinderSnapshot.shared.latest()
-            (screen, windowSource) = FinderOrder.windowsForOrdering(onScreen: onScreen,
-                                                                    remembered: remembered?.windows ?? [],
-                                                                    all: all, rowIDs: rowIDs)
+            (windows, windowSource) = FinderOrder.windowsForOrdering(onScreen: onScreen,
+                                                                     remembered: remembered?.windows ?? [],
+                                                                     all: all, rowIDs: rowIDs)
             switch windowSource {
             case .onScreen, .all:
                 let read = FinderWindowsReader.tabBars(pid: pid)
@@ -165,7 +165,7 @@ final class FinderJumper {
                 barsNote = "tab bars: not read, no Finder window in the window list"
             }
         }
-        let result = FinderOrder.order(rows: rows, screen: screen, tabBars: bars)
+        let result = FinderOrder.order(rows: rows, windows: windows, tabBars: bars)
         if Debug.enabled {
             // Spec 5.8 rule 5: the three sources as read, the rule used per window, the final order.
             for row in rows {

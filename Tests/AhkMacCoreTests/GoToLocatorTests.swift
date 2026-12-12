@@ -235,6 +235,146 @@ final class GoToLocatorTests: XCTestCase {
         XCTAssertNil(GoToLocator.sheetChildren(reader: u, of: 2))
     }
 
+    // MARK: - locateOrBaseline
+
+    /// `locateOrBaseline` on one copy of the tree against the two calls it replaces on another:
+    /// `locate(baseline: nil)`, then `sheetChildren` when that finds nothing. Also checks the
+    /// expected result, and that the single pass makes no more reader calls than the two.
+    private func assertOnePass(_ label: String, fallback: Bool = false, match: GoToMatch<Int>?, baseline: [Int]?,
+                               line: UInt = #line, _ make: () -> FakeAXTree) {
+        let two = make()
+        let located = GoToLocator.locate(reader: two, panel: 2, window: 1, baseline: nil, allowFallback: fallback)
+        let sheets = located == nil ? GoToLocator.sheetChildren(reader: two, of: 2) : nil
+        let one = make()
+        let got = GoToLocator.locateOrBaseline(reader: one, panel: 2, window: 1, allowFallback: fallback)
+        XCTAssertEqual(got.match, located, "\(label): match vs locate", line: line)
+        XCTAssertEqual(got.baseline, sheets, "\(label): baseline vs sheetChildren", line: line)
+        XCTAssertEqual(got.match, match, "\(label): match", line: line)
+        XCTAssertEqual(got.baseline, baseline, "\(label): baseline", line: line)
+        XCTAssertLessThanOrEqual(one.calls, two.calls, "\(label): reader calls", line: line)
+    }
+
+    /// Base tree plus a GoToWindow sheet 5 under 2 with no field at all.
+    private func goToWithoutFieldTree() -> FakeAXTree {
+        let t = baseTree()
+        t.add(5, role: AXNames.sheet, identifier: AXNames.goToWindow, parent: 2)
+        return t
+    }
+
+    /// Base tree plus a focused GoToWindow sheet 5 whose parent is 2 but which is not among 2's children.
+    private func focusedGoToTree() -> FakeAXTree {
+        let t = baseTree()
+        t.add(5, role: AXNames.sheet, identifier: AXNames.goToWindow)
+        t.parentOf[5] = 2
+        t.focused = .value(5)
+        return t
+    }
+
+    func testLocateOrBaselineFound() {
+        for fallback in [false, true] {
+            assertOnePass("Go To child", fallback: fallback, match: goTo, baseline: nil) { goToTree() }
+            assertOnePass("focused Go To", fallback: fallback, match: goTo, baseline: nil) {
+                let t = focusedGoToTree()
+                t.add(6, role: AXNames.textField, identifier: AXNames.pathTextField, parent: 5)
+                return t
+            }
+        }
+        // Rule ③ field: only with fallback.
+        let comboBox = { () -> FakeAXTree in
+            let t = self.goToWithoutFieldTree()
+            t.add(6, role: AXNames.comboBox, parent: 5)
+            return t
+        }
+        assertOnePass("combo box, no fallback", match: nil, baseline: [5], comboBox)
+        assertOnePass("combo box, fallback", fallback: true, match: goTo, baseline: nil, comboBox)
+    }
+
+    func testLocateOrBaselineNotFound() {
+        for fallback in [false, true] {
+            assertOnePass("no Go To", fallback: fallback, match: nil, baseline: []) { baseTree() }
+            // A new unidentified sheet: no fallback without a baseline, so it only joins the baseline.
+            assertOnePass("new sheet", fallback: fallback, match: nil, baseline: [7]) {
+                let t = newSheetTree()
+                t.add(8, role: AXNames.textField, parent: 7)
+                return t
+            }
+            assertOnePass("focused Go To of another tree", fallback: fallback, match: nil, baseline: []) {
+                let t = baseTree()
+                t.add(20, role: "AXWindow")
+                t.add(9, role: AXNames.sheet, identifier: AXNames.goToWindow, parent: 20)
+                t.add(19, role: AXNames.textField, identifier: AXNames.pathTextField, parent: 9)
+                t.focused = .value(9)
+                return t
+            }
+        }
+    }
+
+    func testLocateOrBaselineGoToWithoutPathField() {
+        // The GoToWindow sheet is found but has no path field: the baseline comes from the same children.
+        for fallback in [false, true] {
+            assertOnePass("Go To child without field", fallback: fallback, match: nil, baseline: [5, 7]) {
+                let t = goToWithoutFieldTree()
+                t.add(7, role: AXNames.sheet, parent: 2)
+                return t
+            }
+            // Only the first GoToWindow child is tried, as in `locate`.
+            assertOnePass("second Go To child has the field", fallback: fallback, match: nil, baseline: [5, 9]) {
+                let t = goToWithoutFieldTree()
+                t.add(9, role: AXNames.sheet, identifier: AXNames.goToWindow, parent: 2)
+                t.add(10, role: AXNames.textField, identifier: AXNames.pathTextField, parent: 9)
+                return t
+            }
+            // A focused Go To sheet without a field ends the search before the children.
+            assertOnePass("focused Go To without field", fallback: fallback, match: nil, baseline: [9]) {
+                let t = focusedGoToTree()
+                t.add(9, role: AXNames.sheet, identifier: AXNames.goToWindow, parent: 2)
+                t.add(10, role: AXNames.textField, identifier: AXNames.pathTextField, parent: 9)
+                return t
+            }
+        }
+    }
+
+    func testLocateOrBaselineReadFailures() {
+        assertOnePass("focused window unreadable", match: nil, baseline: [5]) {
+            let t = goToTree()
+            t.focused = .failed(.failure(AXErrorCodes.failure))
+            return t
+        }
+        assertOnePass("focused Go To info unreadable", match: nil, baseline: []) {
+            let t = focusedGoToTree()
+            t.add(6, role: AXNames.textField, identifier: AXNames.pathTextField, parent: 5)
+            t.failing[5] = .timeout
+            return t
+        }
+        assertOnePass("panel children unreadable", match: nil, baseline: nil) {
+            let t = goToTree()
+            t.failing[2] = .timeout
+            return t
+        }
+        assertOnePass("child before the Go To sheet unreadable", match: nil, baseline: nil) {
+            let t = goToTree()
+            t.failing[3] = .timeout
+            return t
+        }
+        assertOnePass("child after a Go To sheet with field unreadable", match: goTo, baseline: nil) {
+            let t = goToTree()
+            t.add(7, role: AXNames.sheet, parent: 2)
+            t.failing[7] = .timeout
+            return t
+        }
+        assertOnePass("child after a Go To sheet without field unreadable", match: nil, baseline: nil) {
+            let t = goToWithoutFieldTree()
+            t.add(7, role: AXNames.sheet, parent: 2)
+            t.failing[7] = .timeout
+            return t
+        }
+        assertOnePass("Go To field unreadable", match: nil, baseline: [5]) {
+            let t = goToTree()
+            t.failing[6] = .gone
+            return t
+        }
+    }
+
     // MARK: - targetCheck
 
     func testFieldIsTarget() {

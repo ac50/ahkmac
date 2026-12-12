@@ -9,7 +9,7 @@ public enum ProbeReason: Equatable { case dialog(DialogMatch), notDialog, timedO
 /// Result of one probe. When the probe stopped early, the node fields hold what had been read.
 public struct ProbeOutcome<Node> {
     public let reason: ProbeReason
-    /// W after rule 1's AXParent replacement.
+    /// W after rule 1's AXParent replacement, when reached.
     public let window: Node?
     public let windowInfo: AXNodeInfo?
     public let candidate: Node?

@@ -61,7 +61,7 @@ public struct FinderOrderResult: Equatable {
     public let notes: [String]     // human-readable decisions for --debug
 }
 
-/// Spec 5.8: visible tab of every on-screen Finder window (front to back), then each window's
+/// Spec 5.8: visible tab of every window used for ordering (front to back), then each window's
 /// background tabs (tab-bar order from right of the selected tab, wrapping), then everything else.
 public enum FinderOrder {
     public static let fieldSeparator: Character = "\u{1F}"
@@ -125,22 +125,18 @@ public enum FinderOrder {
         return newBarCount < storedBarCount
     }
 
-    public static func order(rows: [FinderRow], screen: [ScreenWindow], tabBars: [TabBar]) -> FinderOrderResult {
-        guard !screen.isEmpty else {
-            let paths = folderPaths(rows)
-            return FinderOrderResult(paths: paths, notes: [
-                "no on-screen Finder window: AppleScript order",
-                "order: 0 visible, 0 background, \(rows.count) other -> \(paths.count) paths",
-            ])
-        }
+    /// `windows` are the windows used for ordering (`windowsForOrdering`), front to back. With
+    /// none, every row is "other": AppleScript order.
+    public static func order(rows: [FinderRow], windows: [ScreenWindow], tabBars: [TabBar]) -> FinderOrderResult {
         // Positions in `rows`; `rows` is in AppleScript order.
         var used = Set<Int>()
         var barsTaken = Set<Int>()
         var slots: [Slot] = []
+        let names = rows.map { normalize($0.name) }
 
         // Rule 1 for every window before any background (windows may share a frame): bar and
         // visible tab by id, front to back; then by title for windows still without one.
-        for v in screen {
+        for v in windows {
             let barIndex = pickBar(for: v, rows: rows, tabBars: tabBars, taken: barsTaken)
             if let b = barIndex { barsTaken.insert(b) }
             let r0 = rows.indices.first(where: { !used.contains($0) && rows[$0].id == v.number })
@@ -151,7 +147,7 @@ public enum FinderOrder {
             guard let want = slots[i].bar.flatMap(visibleTitle).map(normalize) else { continue }
             let frame = slots[i].window.frame
             let hits = rows.indices.filter {
-                !used.contains($0) && groupMatch(rows[$0].bounds, frame) && normalize(rows[$0].name) == want
+                !used.contains($0) && groupMatch(rows[$0].bounds, frame) && names[$0] == want
             }
             if hits.count == 1 {
                 slots[i].r0 = hits[0]
@@ -163,7 +159,7 @@ public enum FinderOrder {
 
         // Rule 2: each window's background tabs from the rows still unused, front to back.
         var background: [Int] = []
-        var notes: [String] = []
+        var notes: [String] = windows.isEmpty ? ["no Finder window: AppleScript order"] : []
         for slot in slots {
             let v = slot.window, bar = slot.bar, r0 = slot.r0
             let group = rows.indices.filter { !used.contains($0) && groupMatch(rows[$0].bounds, v.frame) }
@@ -173,7 +169,7 @@ public enum FinderOrder {
             if let bar = bar, let sel = bar.selected, bar.tabs.indices.contains(sel) {
                 for k in 1..<bar.tabs.count {
                     let title = normalize(bar.tabs[(sel + k) % bar.tabs.count])
-                    if let pos = remaining.firstIndex(where: { normalize(rows[$0].name) == title }) {
+                    if let pos = remaining.firstIndex(where: { names[$0] == title }) {
                         background.append(remaining.remove(at: pos))
                     }
                 }
@@ -199,7 +195,7 @@ public enum FinderOrder {
 
     // MARK: - Helpers
 
-    /// One on-screen window while ordering: its tab bar and visible row (position in `rows`).
+    /// One window used for ordering: its tab bar and visible row (position in `rows`).
     private struct Slot {
         let window: ScreenWindow
         let bar: TabBar?
