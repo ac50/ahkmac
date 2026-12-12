@@ -17,7 +17,7 @@ public struct FinderRow: Equatable {
     }
 }
 
-/// One on-screen Finder window from the system window list, front to back.
+/// One Finder window from the system window list (on-screen, or all windows), in list order.
 public struct ScreenWindow: Equatable {
     public let number: Int
     public let frame: AXRect
@@ -95,6 +95,12 @@ public enum FinderOrder {
             if byTitle.count == 1 { selected = byTitle[0] }
         }
         return TabBar(frame: frame, title: title, tabs: sorted.map { $0.title }, selected: selected)
+    }
+
+    /// Windows used for ordering: the on-screen Finder windows when there are any; otherwise every
+    /// Finder window from the all-windows list (Finder on another Space / desktop), in that list's order.
+    public static func windowsForOrdering(onScreen: [ScreenWindow], all: [ScreenWindow]) -> [ScreenWindow] {
+        onScreen.isEmpty ? all : onScreen
     }
 
     public static func order(rows: [FinderRow], screen: [ScreenWindow], tabBars: [TabBar]) -> FinderOrderResult {

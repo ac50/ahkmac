@@ -136,7 +136,10 @@ Bind any chord (`[app]` sections apply as usual).
 
 - In an Open/Save dialog (standalone window or sheet), the key jumps the
   dialog to the folder of the tab currently shown in the frontmost Finder
-  window.
+  window. Finder may be on another desktop (Space): the order still
+  starts from the tab shown in Finder's frontmost window there
+  (background tabs of windows on another desktop may follow Finder's
+  scripting order, i.e. the order the tabs were opened).
 - Press again in the same dialog to move on: first to the shown tab of
   each other Finder window (front to back), then to the background tabs
   (window by window, in tab-bar order starting right of the shown tab),

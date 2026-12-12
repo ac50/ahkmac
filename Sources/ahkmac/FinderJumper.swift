@@ -132,16 +132,20 @@ final class FinderJumper {
     }
 
     /// Spec 5.8: the shown tab of each on-screen Finder window (front to back), then each
-    /// window's background tabs, then the rest. Without Finder's pid or an on-screen Finder
+    /// window's background tabs, then the rest. With no Finder window on screen (Finder on
+    /// another Space) the all-windows list is used instead. Without Finder's pid or any Finder
     /// window the tab bars are not read; `FinderOrder.order` then falls back to AppleScript order.
     private func orderFolders(_ rows: [FinderRow], _ trace: Trace) -> [String] {
+        var onScreen: [ScreenWindow] = []
+        var all: [ScreenWindow] = []
         var screen: [ScreenWindow] = []
         var bars: [TabBar] = []
         var barsNote = "tab bars: not read, Finder is not running"
         if let pid = FinderWindowsReader.finderPID() {
-            screen = FinderWindowsReader.screenWindows(pid: pid)
+            (onScreen, all) = FinderWindowsReader.screenWindows(pid: pid)
+            screen = FinderOrder.windowsForOrdering(onScreen: onScreen, all: all)
             if screen.isEmpty {
-                barsNote = "tab bars: not read, no on-screen Finder window"
+                barsNote = "tab bars: not read, no Finder window in the window list"
             } else {
                 let read = FinderWindowsReader.tabBars(pid: pid)
                 bars = read.bars
@@ -157,9 +161,14 @@ final class FinderJumper {
                 trace.note("finder row #\(row.index): id \(id), bounds \(rectText(row.bounds)), "
                     + "name \"\(row.name)\", path \(path)")
             }
-            for window in screen {
-                trace.note("screen window \(window.number): \(rectText(window.frame))")
+            for window in onScreen {
+                trace.note("on-screen window \(window.number): \(rectText(window.frame))")
             }
+            for window in all {
+                trace.note("all-windows window \(window.number): \(rectText(window.frame))")
+            }
+            let used = !onScreen.isEmpty ? "on-screen" : !all.isEmpty ? "all windows: Finder not on this Space" : "none"
+            trace.note("windows for ordering: \(used)")
             for bar in bars {
                 let title = bar.title.map { "\"\($0)\"" } ?? "none"
                 let selected = bar.selected.map { String($0) } ?? "none"

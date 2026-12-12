@@ -113,6 +113,24 @@ final class FinderOrderTests: XCTestCase {
         XCTAssertEqual(r.paths, ["/q1/", "/p2/", "/q2/", "/p1/"])
     }
 
+    func testWindowsForOrderingPrefersOnScreen() {
+        let a = ScreenWindow(number: 1, frame: F), b = ScreenWindow(number: 2, frame: F2)
+        XCTAssertEqual(FinderOrder.windowsForOrdering(onScreen: [a], all: [b, a]), [a])
+    }
+
+    func testWindowsForOrderingFallsBackToAllWindows() {
+        let a = ScreenWindow(number: 1, frame: F), b = ScreenWindow(number: 2, frame: F2)
+        XCTAssertEqual(FinderOrder.windowsForOrdering(onScreen: [], all: [b, a]), [b, a])
+    }
+
+    func testFinderOnAnotherSpaceVisibleTabFirst() {
+        // The dialog's app is on another Space: no on-screen Finder window, AX sees no tab bar.
+        let screen = FinderOrder.windowsForOrdering(onScreen: [], all: [ScreenWindow(number: 14, frame: F)])
+        let r = FinderOrder.order(rows: userRows, screen: screen, tabBars: [])
+        XCTAssertEqual(r.paths.first, "/Users/xx/")
+        XCTAssertEqual(r.paths, ["/Users/xx/", "/p/xx1/", "/p/xx0/", "/p/xx2/", "/p/a/", "/p/b/"])
+    }
+
     func testVisibleTabByTitleWhenIdsDoNotMatch() {
         let near = AXRect(x: 103, y: 97, width: 800, height: 603)      // within groupBoundsTolerance of F
         let rows = [row(1, 501, near, "a", "/a/"), row(2, 502, near, "b", "/b/"), row(3, nil, near, "c", "/c/")]

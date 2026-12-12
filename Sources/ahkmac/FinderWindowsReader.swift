@@ -4,8 +4,9 @@ import ApplicationServices
 import Foundation
 
 /// Spec 5.8: the two sources that order Finder's tabs besides AppleScript — the system's
-/// on-screen window list and Finder's tab bars, read through Accessibility. The merge is
-/// `FinderOrder.order` (Core). Call from the action queue. Results go to `Debug.log` only.
+/// window list (on-screen, or all windows) and Finder's tab bars, read through Accessibility.
+/// The merge is `FinderOrder.order` (Core). Call from the action queue. Results go to
+/// `Debug.log` only.
 enum FinderWindowsReader {
     private static let finderBundleID = "com.apple.finder"
 
@@ -15,12 +16,18 @@ enum FinderWindowsReader {
             .first { !$0.isTerminated }?.processIdentifier
     }
 
-    /// Finder's on-screen windows at layer 0, front to back as the window list gives them.
-    /// Window numbers and bounds need no permission.
-    static func screenWindows(pid: pid_t) -> [ScreenWindow] {
-        let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+    /// Finder's windows at layer 0, each list in the order the window list gives it: `onScreen`
+    /// (front to back) and `all`, which also has windows on other Spaces (spec 5.8). One window
+    /// list call each. Window numbers and bounds need no permission.
+    static func screenWindows(pid: pid_t) -> (onScreen: [ScreenWindow], all: [ScreenWindow]) {
+        (onScreen: windows(pid: pid, options: [.optionOnScreenOnly, .excludeDesktopElements], what: "on-screen"),
+         all: windows(pid: pid, options: [.optionAll, .excludeDesktopElements], what: "all"))
+    }
+
+    /// One window list call, filtered to `pid` at layer 0; the list's order is kept.
+    private static func windows(pid: pid_t, options: CGWindowListOption, what: String) -> [ScreenWindow] {
         guard let list = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else {
-            Debug.log("finder windows: no window list")
+            Debug.log("finder windows: no \(what) window list")
             return []
         }
         return list.compactMap { entry in
