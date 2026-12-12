@@ -193,7 +193,8 @@ if let mouseTap {
 
 // Disables the keyboard tap at once when a probe says ahkmac may no longer intercept input, and
 // releases both taps and exits once that is confirmed (TapGuardRunner).
-let guardRunner = TapGuardRunner(keyboardTap: keyboardTap, mouseTap: mouseTap)
+let guardRunner = TapGuardRunner(keyboardTap: keyboardTap, mouseTap: mouseTap,
+                                 onReenable: { remapper.resetTransientState() })
 remapper.tapGuard = guardRunner
 guardRunner.start()
 

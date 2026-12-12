@@ -83,7 +83,7 @@ relaunch. To see what ahkmac is doing, relaunch it with logging
 redirected to a file:
 
 ```sh
-pkill ahkmac; open --stderr ~/ahkmac-debug.log /Applications/ahkmac.app --args --debug
+pkill -x ahkmac; open --stderr ~/ahkmac-debug.log /Applications/ahkmac.app --args --debug
 tail -f ~/ahkmac-debug.log
 ```
 
@@ -101,7 +101,8 @@ key press system-wide (macOS bug FB24619068). This version of ahkmac
 notices a removed permission within a few seconds, releases the
 keyboard and quits with a notice; the keyboard may still be
 unresponsive for about 1–2 s in that moment. Mouse clicks are only
-watched now, never held up.
+watched now, never held up. After you add ahkmac back to
+Accessibility, open ahkmac again: it does not restart by itself.
 
 If input stays dead (an older ahkmac, or the check missed it), you
 don't need to reboot: from another device, `ssh` into the Mac (Remote

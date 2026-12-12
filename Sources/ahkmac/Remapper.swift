@@ -58,6 +58,16 @@ final class Remapper {
         }
     }
 
+    /// Main thread, when the tap guard re-enables the keyboard tap. Keys typed while the tap was
+    /// disabled were never seen, so the hotstring buffer could fire over text it never saw, and a
+    /// remembered rewrite or swallowed macro key could catch an unrelated keyUp.
+    func resetTransientState() {
+        dispatchPrecondition(condition: .onQueue(.main))
+        engine.reset()
+        activeRewrites.removeAll()
+        macroHeldKeys.removeAll()
+    }
+
     /// The keyboard tap's callback (main thread). No permission probe runs here (see TapGuardRunner).
     func handle(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         switch type {

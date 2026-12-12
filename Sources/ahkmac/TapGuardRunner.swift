@@ -26,6 +26,8 @@ import notify   // notify_register_dispatch: <notify.h> is its own module, not p
 final class TapGuardRunner {
     private let keyboardTap: CFMachPort
     private let mouseTap: CFMachPort?
+    /// Runs on the main thread each time the guard re-enables the keyboard tap.
+    private let onReenable: () -> Void
     private let queue: DispatchQueue
 
     // Guard queue only (the timers are set up in `start()`, before any of them can fire).
@@ -41,9 +43,12 @@ final class TapGuardRunner {
     /// Main thread only: when `noteActivity()` last asked the queue for a probe.
     private var lastActivityDispatch = -Double.infinity
 
-    init(keyboardTap: CFMachPort, mouseTap: CFMachPort?) {
+    /// `onReenable` runs on the main thread whenever the guard re-enables the keyboard tap: keys
+    /// typed while it was disabled were never seen, so key state kept across them is stale.
+    init(keyboardTap: CFMachPort, mouseTap: CFMachPort?, onReenable: @escaping () -> Void) {
         self.keyboardTap = keyboardTap
         self.mouseTap = mouseTap
+        self.onReenable = onReenable
         let queue = DispatchQueue(label: "ahkmac.tapguard")
         self.queue = queue
         pendingTimer = DispatchSource.makeTimerSource(queue: queue)
@@ -150,6 +155,10 @@ final class TapGuardRunner {
         case .disableTap:
             CGEvent.tapEnable(tap: keyboardTap, enable: false)
         case .enableTap:
+            // Queued before the enable, so the main thread runs it ahead of the first event the
+            // re-enabled tap delivers.
+            let reset = onReenable
+            DispatchQueue.main.async { reset() }
             CGEvent.tapEnable(tap: keyboardTap, enable: true)
         case .probe(let delay):
             schedulePendingProbe(after: delay)
@@ -188,13 +197,18 @@ final class TapGuardRunner {
     }
 
     private func session(active: Bool) {
-        tapGuard.onSession(active: active, now: Self.uptime())
+        let now = Self.uptime()
+        tapGuard.onSession(active: active, now: now)
+        // Coming back from a fast user switch gets the same quiet period as a wake.
+        if active { tapGuard.onWake(now: now) }
         trace("login session \(active ? "active" : "inactive"); phase \(Self.describe(tapGuard.phase))")
     }
 
     /// Final: releases both taps, tells the user and exits with code 3, falling back to `_exit`
     /// if the main thread does not get to it within 2 s.
     private func stop(_ reason: TapGuard.StopReason) {
+        // Armed first, on a queue of its own, so it fires even if this queue or the main thread is stuck.
+        DispatchQueue.global().asyncAfter(deadline: .now() + 2) { _exit(3) }
         backstop.cancel()
         pendingTimer.cancel()
         pendingDeadline = nil
@@ -213,7 +227,6 @@ final class TapGuardRunner {
                                                 "ahkmac" as CFString, message as CFString, nil)
         }
         DispatchQueue.main.async { exit(3) }
-        queue.asyncAfter(deadline: .now() + 2) { _exit(3) }
     }
 
     // MARK: - Helpers
