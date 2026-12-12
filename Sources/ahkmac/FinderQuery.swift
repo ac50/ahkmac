@@ -56,13 +56,13 @@ enum FinderQuery {
 
     private static let permissionQueue = DispatchQueue(label: "ahkmac.finder.permission")
     private static let consentQueue = DispatchQueue(label: "ahkmac.finder.consent")
-    private static let consentLock = NSLock()
-    private static var consentInFlight = false
+    private static let consentInFlight = Locked(false)
 
     /// Waits at most `permissionWait`. A call still running after that (it has been
     /// reported to hang) keeps the permission queue busy; its late answer is dropped.
     static func permission() -> FinderPermission {
-        let answer = Slot<OSStatus>()
+        // The waiter may give up before the answer arrives.
+        let answer = Locked<OSStatus?>(nil)
         let done = DispatchSemaphore(value: 0)
         permissionQueue.async {
             answer.set(Self.determine(askUserIfNeeded: false))
@@ -83,19 +83,14 @@ enum FinderQuery {
     /// request is waiting for the user, further calls do nothing. `onAnswer` gets the
     /// answer on the consent queue.
     static func requestConsentIfIdle(onAnswer: @escaping (FinderPermission) -> Void) {
-        consentLock.lock()
-        let alreadyAsking = consentInFlight
-        consentInFlight = true
-        consentLock.unlock()
+        let alreadyAsking = consentInFlight.exchange(true)
         guard !alreadyAsking else {
             Debug.log("finder consent: a prompt is already waiting for the user")
             return
         }
         consentQueue.async {
             let status = Self.determine(askUserIfNeeded: true)
-            Self.consentLock.lock()
-            Self.consentInFlight = false
-            Self.consentLock.unlock()
+            Self.consentInFlight.set(false)
             let answer = Self.classify(status)
             Debug.log("finder consent: \(answer) (status \(status))")
             onAnswer(answer)
@@ -154,7 +149,9 @@ enum FinderQuery {
         return .rows(rows)
     }
 
-    /// Our environment, with UTF-8 as the CF default and file-system encoding.
+    /// Our environment, with UTF-8 (0x8000100) as the CF default text encoding.
+    /// `__CF_USER_TEXT_ENCODING` is `uid:encoding:region`: the third field is the region, not the
+    /// file-system encoding; it is given the same number.
     private static func utf8Environment() -> [String: String] {
         // osascript encodes stdout per __CF_USER_TEXT_ENCODING, not LANG; force UTF-8 so non-ASCII folder names survive.
         var environment = ProcessInfo.processInfo.environment
@@ -183,8 +180,8 @@ enum FinderQuery {
     }
 
     /// Reads the pipe to its end on a background queue; `group` is left once it is done.
-    private static func drain(_ pipe: Pipe, into group: DispatchGroup) -> Slot<Data> {
-        let slot = Slot<Data>()
+    private static func drain(_ pipe: Pipe, into group: DispatchGroup) -> Locked<Data?> {
+        let slot = Locked<Data?>(nil)
         let handle = pipe.fileHandleForReading
         group.enter()
         DispatchQueue.global(qos: .userInitiated).async {
@@ -200,23 +197,5 @@ enum FinderQuery {
         if exited.wait(timeout: .now() + FinderFolderTuning.osascriptKillGrace) == .timedOut, process.isRunning {
             kill(process.processIdentifier, SIGKILL)
         }
-    }
-}
-
-/// Hands one value from a worker queue to a waiter that may already have given up.
-private final class Slot<Value> {
-    private let lock = NSLock()
-    private var value: Value?
-
-    func set(_ newValue: Value) {
-        lock.lock()
-        value = newValue
-        lock.unlock()
-    }
-
-    func get() -> Value? {
-        lock.lock()
-        defer { lock.unlock() }
-        return value
     }
 }

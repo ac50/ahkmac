@@ -11,7 +11,8 @@ struct PasteboardSnapshot {
     enum Kind { case empty, concealed, data }
     let kind: Kind
     let items: [[(type: NSPasteboard.PasteboardType, data: Data)]]
-    let byteCount: Int
+    /// The saved bytes, over all items.
+    var byteCount: Int { items.reduce(0) { total, pairs in pairs.reduce(total) { $0 + $1.data.count } } }
     /// Types dropped by `PasteboardPolicy`, then types whose data read returned nil.
     let skippedTypes: [String]
     /// The pasteboard's change count once the read was done; anything written later moves it.
@@ -73,7 +74,6 @@ enum PasteboardBackup {
         let kind: PasteboardSnapshot.Kind
         var items: [[(type: NSPasteboard.PasteboardType, data: Data)]] = []
         var skipped: [String] = []
-        var bytes = 0
         switch plan {
         case .empty:
             kind = .empty
@@ -94,7 +94,6 @@ enum PasteboardBackup {
                         continue
                     }
                     pairs.append((type: type, data: data))
-                    bytes += data.count
                 }
                 items.append(pairs)
             }
@@ -103,8 +102,7 @@ enum PasteboardBackup {
 
         let after = pb.changeCount
         let ms = Clock.elapsedMs(since: start)
-        let snapshot = PasteboardSnapshot(kind: kind, items: items, byteCount: bytes, skippedTypes: skipped,
-                                          changeCount: after)
+        let snapshot = PasteboardSnapshot(kind: kind, items: items, skippedTypes: skipped, changeCount: after)
         let outcome: Result<PasteboardSnapshot, BackupFailure>
         switch PasteboardPolicy.outcome(plan: plan,
                                         listedTypeCount: itemTypes.reduce(0) { $0 + $1.count },

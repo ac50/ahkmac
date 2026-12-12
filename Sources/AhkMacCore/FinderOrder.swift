@@ -98,7 +98,7 @@ public enum FinderOrder {
     }
 
     /// Where the windows used for ordering came from (spec 5.8).
-    public enum WindowSource: String, Equatable {
+    public enum WindowSource: Equatable {
         case onScreen, remembered, all, none
     }
 

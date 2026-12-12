@@ -662,10 +662,10 @@ private struct Trace {
 
 /// ANSI virtual key codes (spec 5.4).
 private enum JumpKeys {
-    static let goTo = Chord(keyCode: 0x05, modifiers: [.cmd, .shift])
-    static let selectAll = Chord(keyCode: 0x00, modifiers: [.cmd])
-    static let paste = Chord(keyCode: 0x09, modifiers: [.cmd])
-    static let enter = Chord(keyCode: 0x24, modifiers: [])
+    static let goTo = Chord(keyCode: KeySymbols.keyNames["g"]!, modifiers: [.cmd, .shift])
+    static let selectAll = Chord(keyCode: KeySymbols.keyNames["a"]!, modifiers: [.cmd])
+    static let paste = Chord(keyCode: KeySymbols.keyNames["v"]!, modifiers: [.cmd])
+    static let enter = Chord(keyCode: KeySymbols.keyNames["return"]!, modifiers: [])
     /// Left and right command, shift, option, control (spec 5.4 step 5.1).
     static let modifiers: [CGKeyCode] = [0x37, 0x36, 0x38, 0x3C, 0x3A, 0x3D, 0x3B, 0x3E]
 }

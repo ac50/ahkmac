@@ -9,8 +9,8 @@ enum Debug {
     static var enabled = false
 
     private static let queue = DispatchQueue(label: "ahkmac.debug")
-    private static let busyLock = NSLock()
-    private static var busy = false
+    /// A dump is running.
+    private static let busy = Locked(false)
 
     static func log(_ message: @autoclosure () -> String) {
         guard enabled else { return }
@@ -23,14 +23,14 @@ enum Debug {
     /// the previous dump is still running is dropped.
     static func dump(pid: pid_t, root: AXUIElement, label: String, valuesUnder: AXUIElement?) {
         guard enabled else { return }
-        guard setBusy(true) == false else {
+        guard busy.exchange(true) == false else {
             emit("dump \(label): dropped, previous dump still running")
             return
         }
         queue.async {
             var walk = DumpWalk(reader: AXElementReader(pid: pid), label: label, valuesUnder: valuesUnder)
             walk.run(root)
-            _ = Debug.setBusy(false)
+            Debug.busy.set(false)
         }
     }
 
@@ -41,15 +41,6 @@ enum Debug {
         if let identifier = info.identifier { parts.append("id=\(identifier)") }
         if let title = info.title { parts.append("title=\(clip(title, FinderFolderTuning.dumpTitleChars))") }
         return parts.joined(separator: " ")
-    }
-
-    /// Sets the flag and returns its previous value.
-    private static func setBusy(_ value: Bool) -> Bool {
-        busyLock.lock()
-        defer { busyLock.unlock() }
-        let previous = busy
-        busy = value
-        return previous
     }
 }
 
