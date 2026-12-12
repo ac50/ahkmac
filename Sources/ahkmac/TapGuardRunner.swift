@@ -143,11 +143,12 @@ final class TapGuardRunner {
     }
 
     /// Feeds one input to the guard, logs a phase change and applies the effects in order.
-    private func drive(_ cause: String, _ input: (inout TapGuard) -> [TapGuard.Effect]) {
+    /// `cause` is only built for that `--debug` line.
+    private func drive(_ cause: @autoclosure () -> String, _ input: (inout TapGuard) -> [TapGuard.Effect]) {
         let before = tapGuard.phase
         let effects = input(&tapGuard)
         if tapGuard.phase != before {
-            trace("phase \(Self.describe(tapGuard.phase)) after \(cause)")
+            trace("phase \(Self.describe(tapGuard.phase)) after \(cause())")
         }
         for effect in effects { apply(effect) }
     }

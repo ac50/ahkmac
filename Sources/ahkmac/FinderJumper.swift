@@ -142,23 +142,29 @@ final class FinderJumper {
         let rowIDs = Set(rows.compactMap { $0.id })
         var onScreen: [ScreenWindow] = []
         var all: [ScreenWindow] = []
-        var remembered: (windows: [ScreenWindow], bars: [TabBar], age: TimeInterval)?
+        var remembered: RememberedFinder?
         var windows: [ScreenWindow] = []
         var windowSource = FinderOrder.WindowSource.none
+        var windowsLabel = "none"
         var bars: [TabBar] = []
         var barsNote = "tab bars: not read, Finder is not running"
         if let pid = FinderWindowsReader.finderPID() {
-            (onScreen, all) = FinderWindowsReader.screenWindows(pid: pid)
+            onScreen = FinderWindowsReader.onScreenWindows(pid: pid)
+            // `windowsForOrdering` looks at the all-windows list only without an on-screen window.
+            if onScreen.isEmpty || Debug.enabled { all = FinderWindowsReader.allWindows(pid: pid) }
             remembered = FinderSnapshot.shared.latest()
             (windows, windowSource) = FinderOrder.windowsForOrdering(onScreen: onScreen,
                                                                      remembered: remembered?.windows ?? [],
                                                                      all: all, rowIDs: rowIDs)
             switch windowSource {
             case .onScreen, .all:
+                windowsLabel = windowSource == .onScreen
+                    ? "on-screen" : "all windows: Finder not on this Space, nothing usable remembered"
                 let read = FinderWindowsReader.tabBars(pid: pid)
                 bars = read.bars
                 barsNote = read.note
             case .remembered:
+                windowsLabel = "remembered: Finder not on this Space"
                 // The other Space's tab bars cannot be read live; use the ones read with the windows.
                 bars = remembered?.bars ?? []
                 barsNote = "tab bars: \(bars.count) remembered, live AX read skipped"
@@ -168,45 +174,47 @@ final class FinderJumper {
         }
         let result = FinderOrder.order(rows: rows, windows: windows, tabBars: bars)
         if Debug.enabled {
-            // Spec 5.8 rule 5: the three sources as read, the rule used per window, the final order.
-            for row in rows {
-                let id = row.id.map { String($0) } ?? "none"
-                let path = row.path ?? "none"
-                trace.note("finder row #\(row.index): id \(id), bounds \(rectText(row.bounds)), "
-                    + "name \"\(row.name)\", path \(path)")
-            }
-            for window in onScreen {
-                trace.note("on-screen window \(window.number): \(rectText(window.frame))")
-            }
-            for window in all {
-                trace.note("all-windows window \(window.number): \(rectText(window.frame))")
-            }
-            if let snapshot = remembered, windowSource != .onScreen {
-                trace.note("remembered snapshot: \(String(format: "%.1f", snapshot.age)) s old, "
-                    + "\(snapshot.windows.count) window(s), \(snapshot.bars.count) tab bar(s)")
-                for window in snapshot.windows {
-                    let state = rowIDs.contains(window.number) ? "open" : "closed (no row has this id)"
-                    trace.note("remembered window \(window.number): \(rectText(window.frame)), \(state)")
-                }
-            }
-            let used: String
-            switch windowSource {
-            case .onScreen: used = "on-screen"
-            case .remembered: used = "remembered: Finder not on this Space"
-            case .all: used = "all windows: Finder not on this Space, nothing usable remembered"
-            case .none: used = "none"
-            }
-            trace.note("windows for ordering: \(used)")
-            for bar in bars {
-                let title = bar.title.map { "\"\($0)\"" } ?? "none"
-                let selected = bar.selected.map { String($0) } ?? "none"
-                trace.note("tab bar \(rectText(bar.frame)), title \(title), tabs \(bar.tabs), selected \(selected)")
-            }
-            trace.note(barsNote)
-            for line in result.notes { trace.note("finder order: \(line)") }
-            for (index, path) in result.paths.enumerated() { trace.note("finder folder \(index + 1): \(path)") }
+            traceOrder(trace, rows: rows, rowIDs: rowIDs, onScreen: onScreen, all: all,
+                       remembered: windowSource == .onScreen ? nil : remembered, windowsLabel: windowsLabel,
+                       bars: bars, barsNote: barsNote, result: result)
         }
         return result.paths
+    }
+
+    /// `--debug`, spec 5.8 rule 5: the three sources as read, the rule used per window, the final
+    /// order. `remembered` is the snapshot when it was considered (no on-screen window).
+    private func traceOrder(_ trace: Trace, rows: [FinderRow], rowIDs: Set<Int>, onScreen: [ScreenWindow],
+                            all: [ScreenWindow], remembered: RememberedFinder?, windowsLabel: String,
+                            bars: [TabBar], barsNote: String, result: FinderOrderResult) {
+        for row in rows {
+            let id = row.id.map { String($0) } ?? "none"
+            let path = row.path ?? "none"
+            trace.note("finder row #\(row.index): id \(id), bounds \(rectText(row.bounds)), "
+                + "name \"\(row.name)\", path \(path)")
+        }
+        for window in onScreen {
+            trace.note("on-screen window \(window.number): \(rectText(window.frame))")
+        }
+        for window in all {
+            trace.note("all-windows window \(window.number): \(rectText(window.frame))")
+        }
+        if let snapshot = remembered {
+            trace.note("remembered snapshot: \(String(format: "%.1f", snapshot.age)) s old, "
+                + "\(snapshot.windows.count) window(s), \(snapshot.bars.count) tab bar(s)")
+            for window in snapshot.windows {
+                let state = rowIDs.contains(window.number) ? "open" : "closed (no row has this id)"
+                trace.note("remembered window \(window.number): \(rectText(window.frame)), \(state)")
+            }
+        }
+        trace.note("windows for ordering: \(windowsLabel)")
+        for bar in bars {
+            let title = bar.title.map { "\"\($0)\"" } ?? "none"
+            let selected = bar.selected.map { String($0) } ?? "none"
+            trace.note("tab bar \(rectText(bar.frame)), title \(title), tabs \(bar.tabs), selected \(selected)")
+        }
+        trace.note(barsNote)
+        for line in result.notes { trace.note("finder order: \(line)") }
+        for (index, path) in result.paths.enumerated() { trace.note("finder folder \(index + 1): \(path)") }
     }
 
     /// The answer to the consent prompt (any queue). A denial would otherwise go unseen: some
@@ -242,12 +250,12 @@ final class FinderJumper {
                                    allowFallback: outcome.reason == .dialog(.identifier),
                                    goToAlreadyOpen: outcome.goToAlreadyOpen))
         }
-        let reason = lastReason.map { "\($0)" } ?? "none"
-        guard let found else { throw Halt.quiet("no dialog on re-check after \(probes) probe(s), last: \(reason)") }
+        func reason() -> String { lastReason.map { "\($0)" } ?? "none" }
+        guard let found else { throw Halt.quiet("no dialog on re-check after \(probes) probe(s), last: \(reason())") }
         let dialog = try found.get()
-        let samePress = job.pressCandidate.map { "\(CFEqual(dialog.panel, $0))" } ?? "n/a"
-        trace.note("re-check: \(reason) after \(probes) probe(s), goToAlreadyOpen \(dialog.goToAlreadyOpen), "
-            + "panel hash \(CFHash(dialog.panel)), same element as at press: \(samePress)")
+        trace.note("re-check: \(reason()) after \(probes) probe(s), goToAlreadyOpen \(dialog.goToAlreadyOpen), "
+            + "panel hash \(CFHash(dialog.panel)), same element as at press: "
+            + (job.pressCandidate.map { "\(CFEqual(dialog.panel, $0))" } ?? "n/a"))
         return dialog
     }
 
@@ -261,18 +269,22 @@ final class FinderJumper {
         if let last = cycle {
             let seconds = now - last.at
             let cfEqual = CFEqual(dialog.panel, last.element)
+            // The attribute rule, before the gone check: without CFEqual, only when it holds can the
+            // previous element's state change the answer, so only then (or for `--debug`) is it read.
+            let byAttributes = DialogIdentity.isSameDialog(cfEqual: false, previous: last.identity, current: identity,
+                                                           secondsSinceLastJump: seconds, previousGone: false)
             // A previous panel whose element reads as gone has closed: this dialog was reopened.
             // Only `.gone` counts; a timeout or other error is not proof that it closed.
-            let previousFetch = dialog.reader.info(last.element)
+            let goneMatters = !cfEqual && byAttributes
+            let previousFetch = goneMatters || Debug.enabled ? dialog.reader.info(last.element) : nil
             let previousGone: Bool
-            if case .failed(.gone) = previousFetch { previousGone = true } else { previousGone = false }
+            if case .failed(.gone)? = previousFetch { previousGone = true } else { previousGone = false }
             sameDialog = DialogIdentity.isSameDialog(cfEqual: cfEqual, previous: last.identity, current: identity,
                                                      secondsSinceLastJump: seconds, previousGone: previousGone)
             // Calibration (spec 5.0, §8.3-4), log only: which rule matched without CFEqual.
-            let byAttributes = DialogIdentity.isSameDialog(cfEqual: false, previous: last.identity, current: identity,
-                                                           secondsSinceLastJump: seconds, previousGone: previousGone)
-            trace.note("identity: CFEqual \(cfEqual), attributes match \(byAttributes), \(Int(seconds)) s since "
-                + "the last jump, previous element \(previousElementState(previousFetch))")
+            trace.note("identity: CFEqual \(cfEqual), attributes match \(byAttributes && !previousGone), "
+                + "\(Int(seconds)) s since the last jump, previous element "
+                + (previousFetch.map(previousElementState) ?? "not read"))
         }
         let index = FinderFolder.nextCycleIndex(previous: cycle?.index, samePanel: sameDialog,
                                                 step: job.step, count: paths.count)
@@ -335,10 +347,12 @@ final class FinderJumper {
         let released = poll(every: FinderFolderTuning.pollInterval, for: FinderFolderTuning.modifierWaitMax) {
             () -> Bool? in held().isEmpty ? true : nil
         }
-        let outcome = released == nil ? "still held at the limit, going on" : "released"
-        let stillHeld = held().map { String($0, radix: 16) }.joined(separator: ",")
-        let flags = String(CGEventSource.flagsState(.hidSystemState).rawValue, radix: 16)
-        trace.note("modifiers \(outcome): keyState held [\(stillHeld)] (hex), flagsState 0x\(flags)")
+        trace.note({ () -> String in
+            let outcome = released == nil ? "still held at the limit, going on" : "released"
+            let stillHeld = held().map { String($0, radix: 16) }.joined(separator: ",")
+            let flags = String(CGEventSource.flagsState(.hidSystemState).rawValue, radix: 16)
+            return "modifiers \(outcome): keyState held [\(stillHeld)] (hex), flagsState 0x\(flags)"
+        }())
     }
 
     /// Spec 5.4 step 5.6: the field's own kAXFocused; set once when it does not come by itself.
@@ -662,6 +676,9 @@ private struct Halt: Error {
     static func logged(_ reason: String) -> Halt { Halt(reason: reason, report: .log) }
     static func quiet(_ reason: String) -> Halt { Halt(reason: reason, report: .silent) }
 }
+
+/// `FinderSnapshot.latest()`: the remembered windows and tab bars, and the snapshot's age.
+private typealias RememberedFinder = (windows: [ScreenWindow], bars: [TabBar], age: TimeInterval)
 
 /// `--debug` lines of one job, stamped with the milliseconds since it started.
 private struct Trace {

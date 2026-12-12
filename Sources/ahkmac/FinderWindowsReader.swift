@@ -15,17 +15,16 @@ enum FinderWindowsReader {
             .first { !$0.isTerminated }?.processIdentifier
     }
 
-    /// Finder's windows at layer 0, each list in the order the window list gives it: `onScreen`
-    /// (front to back) and `all`, which also has windows on other Spaces (spec 5.8). One window
-    /// list call each. Window numbers and bounds need no permission.
-    static func screenWindows(pid: pid_t) -> (onScreen: [ScreenWindow], all: [ScreenWindow]) {
-        (onScreen: onScreenWindows(pid: pid),
-         all: windows(pid: pid, options: [.optionAll, .excludeDesktopElements], what: "all"))
-    }
-
-    /// Only the on-screen list (front to back): one window list call.
+    /// Finder's on-screen windows at layer 0, front to back (the window list's order). One window
+    /// list call. Window numbers and bounds need no permission.
     static func onScreenWindows(pid: pid_t) -> [ScreenWindow] {
         windows(pid: pid, options: [.optionOnScreenOnly, .excludeDesktopElements], what: "on-screen")
+    }
+
+    /// Like `onScreenWindows`, but every Finder window, including those on other Spaces (spec 5.8),
+    /// in the window list's order. One window list call.
+    static func allWindows(pid: pid_t) -> [ScreenWindow] {
+        windows(pid: pid, options: [.optionAll, .excludeDesktopElements], what: "all")
     }
 
     /// One window list call, filtered to `pid` at layer 0; the list's order is kept.
@@ -47,7 +46,7 @@ enum FinderWindowsReader {
     /// The tab bar of each standard Finder window. Every AX call is capped by the global
     /// timeout (spec 5.0) and the whole read by `tabReadBudget`. A window that fails, or is
     /// not finished when the budget runs out or an AX call times out, is left out; `note`
-    /// says which and why. Never throws.
+    /// says which and why. The note is for `--debug` only, and "" when it is off. Never throws.
     static func tabBars(pid: pid_t) -> (bars: [TabBar], note: String) {
         TabBarRead(pid: pid).run()
     }
@@ -74,6 +73,7 @@ private final class TabBarRead {
     private let reader: AXElementReader
     private let start = Clock.now()
     private var calls = 0
+    /// For the note; only filled under `--debug` (`addToNote`).
     private var skipped: [String] = []
 
     init(pid: pid_t) {
@@ -89,7 +89,7 @@ private final class TabBarRead {
             } ?? []
         } catch {
             windows = []
-            skipped.append("stopped: \(Self.stop(error).reason)")
+            addToNote("stopped: \(Self.stop(error).reason)")
         }
         for (index, window) in windows.enumerated() {
             do {
@@ -98,15 +98,21 @@ private final class TabBarRead {
                 let stop = Self.stop(error)
                 if stop.endsRead {
                     // Bars already read are kept; this window and the rest are left out.
-                    skipped.append("stopped at window \(index + 1) of \(windows.count): \(stop.reason)")
+                    addToNote("stopped at window \(index + 1) of \(windows.count): \(stop.reason)")
                     break
                 }
-                skipped.append("window \(index + 1) skipped: \(stop.reason)")
+                addToNote("window \(index + 1) skipped: \(stop.reason)")
             }
         }
+        guard Debug.enabled else { return (bars, "") }
         let ms = Clock.elapsedMs(since: start)
         let head = "tab bars: \(bars.count) bar(s) from \(windows.count) AX window(s), \(calls) AX call(s), \(ms) ms"
         return (bars, ([head] + skipped).joined(separator: "; "))
+    }
+
+    /// Adds a part to the note, under `--debug` only.
+    private func addToNote(_ part: @autoclosure () -> String) {
+        if Debug.enabled { skipped.append(part()) }
     }
 
     /// The window's tab bar; nil for a window that is not a standard window (the Desktop).
@@ -115,7 +121,7 @@ private final class TabBarRead {
             throw TabReadStop(reason: "window attributes missing", endsRead: false)
         }
         guard info.role == FinderAXNames.window, info.subrole == FinderAXNames.standardWindow else {
-            skipped.append("window \(number): \(info.role ?? "-")/\(info.subrole ?? "-"), not a standard window")
+            addToNote("window \(number): \(info.role ?? "-")/\(info.subrole ?? "-"), not a standard window")
             return nil
         }
         guard let frame = info.frame else { throw TabReadStop(reason: "no position or size", endsRead: false) }

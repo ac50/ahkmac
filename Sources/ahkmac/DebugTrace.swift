@@ -86,21 +86,21 @@ private struct DumpWalk {
     private mutating func visit(_ node: AXUIElement, depth: Int, inValues: Bool) {
         guard stop == nil else { return }
         if nodes >= FinderFolderTuning.dumpNodes { stop = "node limit"; return }
-        if Clock.now() - start > FinderFolderTuning.dumpBudget { stop = "time budget"; return }
+        guard canRead() else { return }
         nodes += 1
         let withValues = inValues || (valuesUnder.map { reader.isSame($0, node) } ?? false)
         var line = describe(reader.info(node), "info", Debug.summary)
-        if withValues && stop == nil {
+        if withValues, canRead() {
             line += " " + describe(reader.value(node), "value") { "value=\(clip($0, FinderFolderTuning.dumpValueChars))" }
         }
-        if withValues && stop == nil {
+        if withValues, canRead() {
             line += " " + describe(reader.isFocused(node), "focused") { "focused=\($0)" }
         }
-        if withValues && stop == nil {
+        if withValues, canRead() {
             line += " " + describe(reader.selectedRows(node), "selectedRows") { "selectedRows=\($0.count)" }
         }
         emit("dump \(label): " + String(repeating: "  ", count: depth) + line)
-        guard stop == nil, depth < FinderFolderTuning.dumpDepth else { return }
+        guard depth < FinderFolderTuning.dumpDepth, canRead() else { return }
         switch reader.children(node) {
         case .value(let kids):
             for kid in kids where stop == nil { visit(kid, depth: depth + 1, inValues: withValues) }
@@ -110,6 +110,14 @@ private struct DumpWalk {
             if kind == .timeout { stop = "AX timeout" }
             emit("dump \(label): " + String(repeating: "  ", count: depth + 1) + "children: \(kind)")
         }
+    }
+
+    /// Before each AX call: false once the walk has ended, or when the time budget is used up,
+    /// which ends it.
+    private mutating func canRead() -> Bool {
+        guard stop == nil else { return false }
+        if Clock.now() - start > FinderFolderTuning.dumpBudget { stop = "time budget"; return false }
+        return true
     }
 
     /// Formats one read; an AX timeout ends the walk.

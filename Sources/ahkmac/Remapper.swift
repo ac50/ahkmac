@@ -252,7 +252,8 @@ final class Remapper {
         dispatchPrecondition(condition: .onQueue(.main))
         let now = Clock.now()
         expireStaleJumps(now: now)
-        let extra = gate.entries[pid].flatMap { $0.jobID == jobID ? $0.extra : nil }
+        // For `--debug`: read before `onJobFinished` drops the entry.
+        let extra = Debug.enabled ? gate.entries[pid].flatMap { $0.jobID == jobID ? $0.extra : nil } : nil
         guard let followUp = gate.onJobFinished(pid: pid, jobID: jobID, succeeded: succeeded,
                                                 now: now) else {
             Debug.log("finder-folder: jump \(jobID) \(succeeded ? "succeeded" : "failed"); "

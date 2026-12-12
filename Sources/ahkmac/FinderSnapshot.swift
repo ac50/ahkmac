@@ -9,14 +9,22 @@ import Foundation
 final class FinderSnapshot {
     static let shared = FinderSnapshot()
 
-    private let queue = DispatchQueue(label: "ahkmac.finder.snapshot")
-    /// The scheduled capture. Main thread only.
-    private var pending: DispatchWorkItem?
+    private let queue: DispatchQueue
+    /// Runs `capture()` on `queue`. Created once and armed at the distant future; each activity
+    /// moves its one deadline to `finderSnapshotDelay` from then, which drops an earlier one.
+    private let timer: DispatchSourceTimer
     private let lock = NSLock()
     /// The latest non-empty snapshot and the uptime of its window list read. Guarded by `lock`.
     private var stored: (windows: [ScreenWindow], bars: [TabBar], at: TimeInterval)?
 
-    private init() {}
+    private init() {
+        let queue = DispatchQueue(label: "ahkmac.finder.snapshot")
+        self.queue = queue
+        timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.setEventHandler { [weak self] in self?.capture() }
+        timer.schedule(deadline: .distantFuture)
+        timer.resume()
+    }
 
     /// The one entry point for Finder activity, main thread only: a key press, click or left mouse
     /// release (the event taps) or an app activation (the NSWorkspace observer) counts when
@@ -25,15 +33,12 @@ final class FinderSnapshot {
         if bundleID == FinderFolder.finderBundleID { noteFinderActivity() }
     }
 
-    /// Main thread only (the event-tap callback / NSWorkspace notification). Debounced: cancels any
-    /// pending capture and schedules a new one `FinderFolderTuning.finderSnapshotDelay` later.
-    /// No window list or AX call here.
+    /// Main thread only (the event-tap callback / NSWorkspace notification). Debounced, trailing:
+    /// reschedules the one capture to `FinderFolderTuning.finderSnapshotDelay` from now, dropping
+    /// any earlier deadline not yet reached. No window list or AX call here.
     private func noteFinderActivity() {
         dispatchPrecondition(condition: .onQueue(.main))
-        pending?.cancel()
-        let item = DispatchWorkItem { self.capture() }
-        pending = item
-        queue.asyncAfter(deadline: .now() + FinderFolderTuning.finderSnapshotDelay, execute: item)
+        timer.schedule(deadline: .now() + FinderFolderTuning.finderSnapshotDelay)
     }
 
     /// Any thread. Latest non-empty snapshot, or nil.
