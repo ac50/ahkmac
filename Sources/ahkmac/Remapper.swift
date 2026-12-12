@@ -66,10 +66,13 @@ final class Remapper {
         }
         switch type {
         case .leftMouseDown, .rightMouseDown:
+            noteIfFinder(frontmostApp())
             engine.reset()
             return Unmanaged.passUnretained(event)
         case .keyDown:
-            return handleKeyDown(event)
+            let front = frontmostApp()
+            noteIfFinder(front)
+            return handleKeyDown(event, front: front)
         case .keyUp:
             let keyCode = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
             if macroHeldKeys.remove(keyCode) != nil {
@@ -85,10 +88,15 @@ final class Remapper {
         }
     }
 
-    private func handleKeyDown(_ event: CGEvent) -> Unmanaged<CGEvent>? {
+    /// Spec 5.8, remembered Finder state: a key press or click while Finder is frontmost
+    /// schedules a debounced snapshot. Only the debounce runs here, no window list or AX call.
+    private func noteIfFinder(_ front: (pid: pid_t, bundleID: String?)?) {
+        if front?.bundleID == "com.apple.finder" { FinderSnapshot.shared.noteFinderActivity() }
+    }
+
+    private func handleKeyDown(_ event: CGEvent, front: (pid: pid_t, bundleID: String?)?) -> Unmanaged<CGEvent>? {
         let keyCode = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
         let pressed = Modifiers(flags: event.flags)
-        let front = frontmostApp()
         let app = front?.bundleID
         engine.setActiveApp(app)
 

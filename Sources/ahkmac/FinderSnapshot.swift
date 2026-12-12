@@ -1,0 +1,61 @@
+import AhkMacCore
+import Foundation
+
+/// Spec 5.8, remembered Finder state. While the user works in Finder (a key press or mouse click
+/// with Finder frontmost, or switching to Finder), Finder's on-screen windows and tab bars are read
+/// once, `finderSnapshotDelay` after the last such event, on a queue of their own. Only the latest
+/// non-empty snapshot is kept, in memory. A jump uses it when Finder has no window on the current
+/// Space, where the shown tab cannot be read (`FinderOrder.windowsForOrdering`).
+final class FinderSnapshot {
+    static let shared = FinderSnapshot()
+
+    private let queue = DispatchQueue(label: "ahkmac.finder.snapshot")
+    /// The scheduled capture. Main thread only.
+    private var pending: DispatchWorkItem?
+    private let lock = NSLock()
+    /// The latest non-empty snapshot and the uptime of its window list read. Guarded by `lock`.
+    private var stored: (windows: [ScreenWindow], bars: [TabBar], at: TimeInterval)?
+
+    private init() {}
+
+    /// Main thread only (the event-tap callback / NSWorkspace notification). Debounced: cancels any
+    /// pending capture and schedules a new one `FinderFolderTuning.finderSnapshotDelay` later.
+    /// No window list or AX call here.
+    func noteFinderActivity() {
+        dispatchPrecondition(condition: .onQueue(.main))
+        pending?.cancel()
+        let item = DispatchWorkItem { self.capture() }
+        pending = item
+        queue.asyncAfter(deadline: .now() + FinderFolderTuning.finderSnapshotDelay, execute: item)
+    }
+
+    /// Any thread. Latest non-empty snapshot, or nil.
+    func latest() -> (windows: [ScreenWindow], bars: [TabBar], age: TimeInterval)? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let snapshot = stored else { return nil }
+        return (windows: snapshot.windows, bars: snapshot.bars,
+                age: ProcessInfo.processInfo.systemUptime - snapshot.at)
+    }
+
+    /// On `queue`. An empty on-screen list (Finder gone from this Space, or not running) never
+    /// replaces the snapshot.
+    private func capture() {
+        dispatchPrecondition(condition: .onQueue(queue))
+        guard let pid = FinderWindowsReader.finderPID() else {
+            Debug.log("finder snapshot: Finder is not running; previous snapshot kept")
+            return
+        }
+        let at = ProcessInfo.processInfo.systemUptime
+        let windows = FinderWindowsReader.onScreenWindows(pid: pid)
+        guard !windows.isEmpty else {
+            Debug.log("finder snapshot: no Finder window on screen; previous snapshot kept")
+            return
+        }
+        let read = FinderWindowsReader.tabBars(pid: pid)
+        lock.lock()
+        stored = (windows: windows, bars: read.bars, at: at)
+        lock.unlock()
+        Debug.log("finder snapshot: \(windows.count) window(s), \(read.bars.count) tab bar(s); \(read.note)")
+    }
+}

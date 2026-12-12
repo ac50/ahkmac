@@ -38,4 +38,5 @@ public enum FinderFolderTuning {
     public static let frameMatchTolerance = 1.0            // 5.8 AX 窗口 ↔ 系统窗口列表的位置大小
     public static let groupBoundsTolerance = 4.0           // 5.8 脚本 bounds ↔ 窗口位置大小(±4 pt)
     public static let tabReadBudget = 0.150                // 5.8 辅助功能读标签栏总预算
+    public static let finderSnapshotDelay = 0.3            // 5.8 记住的 Finder 状态:去抖延迟
 }

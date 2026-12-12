@@ -17,7 +17,7 @@ public struct FinderRow: Equatable {
     }
 }
 
-/// One Finder window from the system window list (on-screen, or all windows), in list order.
+/// One Finder window from the system window list (on-screen, remembered, or all windows), in list order.
 public struct ScreenWindow: Equatable {
     public let number: Int
     public let frame: AXRect
@@ -97,10 +97,22 @@ public enum FinderOrder {
         return TabBar(frame: frame, title: title, tabs: sorted.map { $0.title }, selected: selected)
     }
 
-    /// Windows used for ordering: the on-screen Finder windows when there are any; otherwise every
-    /// Finder window from the all-windows list (Finder on another Space / desktop), in that list's order.
-    public static func windowsForOrdering(onScreen: [ScreenWindow], all: [ScreenWindow]) -> [ScreenWindow] {
-        onScreen.isEmpty ? all : onScreen
+    /// Where the windows used for ordering came from (spec 5.8).
+    public enum WindowSource: String, Equatable {
+        case onScreen, remembered, all, none
+    }
+
+    /// Windows used for ordering (spec 5.8, remembered Finder state): the on-screen Finder windows
+    /// when there are any; otherwise the windows remembered while the user was in Finder, minus those
+    /// whose number is no longer any AppleScript row's id (closed tabs), in the remembered order;
+    /// otherwise every Finder window from the all-windows list, in that list's order.
+    public static func windowsForOrdering(onScreen: [ScreenWindow], remembered: [ScreenWindow], all: [ScreenWindow],
+                                          rowIDs: Set<Int>) -> (windows: [ScreenWindow], source: WindowSource) {
+        if !onScreen.isEmpty { return (onScreen, .onScreen) }
+        let kept = remembered.filter { rowIDs.contains($0.number) }
+        if !kept.isEmpty { return (kept, .remembered) }
+        if !all.isEmpty { return (all, .all) }
+        return ([], .none)
     }
 
     public static func order(rows: [FinderRow], screen: [ScreenWindow], tabBars: [TabBar]) -> FinderOrderResult {

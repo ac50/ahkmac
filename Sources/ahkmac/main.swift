@@ -150,6 +150,16 @@ let reloadSource = DispatchSource.makeSignalSource(signal: SIGHUP, queue: .main)
 reloadSource.setEventHandler { remapper.reload() }
 reloadSource.resume()
 
+// Spec 5.8, remembered Finder state: switching to Finder (⌘Tab, Dock, a Space change) counts as
+// working in Finder even without a key press or click there. The notification center keeps this
+// block-based observer registered for the life of the process.
+_ = NSWorkspace.shared.notificationCenter.addObserver(
+    forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+) { notification in
+    let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+    if app?.bundleIdentifier == "com.apple.finder" { FinderSnapshot.shared.noteFinderActivity() }
+}
+
 // SIGINT/SIGTERM: the default disposition terminates the process and the
 // system tears down the event tap, so no explicit handlers are needed.
 

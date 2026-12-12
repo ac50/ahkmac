@@ -5,8 +5,8 @@ import Foundation
 
 /// Spec 5.8: the two sources that order Finder's tabs besides AppleScript — the system's
 /// window list (on-screen, or all windows) and Finder's tab bars, read through Accessibility.
-/// The merge is `FinderOrder.order` (Core). Call from the action queue. Results go to
-/// `Debug.log` only.
+/// The merge is `FinderOrder.order` (Core). Call from the action queue or the Finder snapshot
+/// queue, never from the main thread. Results go to `Debug.log` only.
 enum FinderWindowsReader {
     private static let finderBundleID = "com.apple.finder"
 
@@ -20,8 +20,13 @@ enum FinderWindowsReader {
     /// (front to back) and `all`, which also has windows on other Spaces (spec 5.8). One window
     /// list call each. Window numbers and bounds need no permission.
     static func screenWindows(pid: pid_t) -> (onScreen: [ScreenWindow], all: [ScreenWindow]) {
-        (onScreen: windows(pid: pid, options: [.optionOnScreenOnly, .excludeDesktopElements], what: "on-screen"),
+        (onScreen: onScreenWindows(pid: pid),
          all: windows(pid: pid, options: [.optionAll, .excludeDesktopElements], what: "all"))
+    }
+
+    /// Only the on-screen list (front to back): one window list call.
+    static func onScreenWindows(pid: pid_t) -> [ScreenWindow] {
+        windows(pid: pid, options: [.optionOnScreenOnly, .excludeDesktopElements], what: "on-screen")
     }
 
     /// One window list call, filtered to `pid` at layer 0; the list's order is kept.

@@ -20,6 +20,11 @@ final class FinderOrderTests: XCTestCase {
         [row(1, 11, F, "xx1", "/p/xx1/"), row(2, 10, F, "xx0", "/p/xx0/"), row(3, 12, F, "xx2", "/p/xx2/"),
          row(4, 13, F, "a", "/p/a/"), row(5, 14, F, "xx", "/Users/xx/"), row(6, 15, F, "b", "/p/b/")]
     }
+    private let userRowIDs: Set<Int> = [10, 11, 12, 13, 14, 15]
+    /// One window per tab of `userRows`, as the all-windows list gives them across Spaces.
+    private var allUserWindows: [ScreenWindow] { (10...15).map { w($0) } }
+    /// Window `number` at F.
+    private func w(_ number: Int) -> ScreenWindow { ScreenWindow(number: number, frame: F) }
     // W1 (front, F): p1 visible, p2. W2 (F2): q1, q2 visible. AppleScript order mixes them.
     private var twoWindowRows: [FinderRow] {
         [row(1, 201, F2, "q1", "/q1/"), row(2, 102, F, "p2", "/p2/"),
@@ -115,20 +120,75 @@ final class FinderOrderTests: XCTestCase {
 
     func testWindowsForOrderingPrefersOnScreen() {
         let a = ScreenWindow(number: 1, frame: F), b = ScreenWindow(number: 2, frame: F2)
-        XCTAssertEqual(FinderOrder.windowsForOrdering(onScreen: [a], all: [b, a]), [a])
+        let r = FinderOrder.windowsForOrdering(onScreen: [a], remembered: [], all: [b, a], rowIDs: [1, 2])
+        XCTAssertEqual(r.windows, [a])
+        XCTAssertEqual(r.source, .onScreen)
     }
 
     func testWindowsForOrderingFallsBackToAllWindows() {
         let a = ScreenWindow(number: 1, frame: F), b = ScreenWindow(number: 2, frame: F2)
-        XCTAssertEqual(FinderOrder.windowsForOrdering(onScreen: [], all: [b, a]), [b, a])
+        let r = FinderOrder.windowsForOrdering(onScreen: [], remembered: [], all: [b, a], rowIDs: [1, 2])
+        XCTAssertEqual(r.windows, [b, a])
+        XCTAssertEqual(r.source, .all)
+        let none = FinderOrder.windowsForOrdering(onScreen: [], remembered: [], all: [], rowIDs: [1, 2])
+        XCTAssertEqual(none.windows, [])
+        XCTAssertEqual(none.source, FinderOrder.WindowSource.none)
+    }
+
+    func testWindowsForOrderingUsesRememberedWhenNothingOnScreen() {
+        let r = FinderOrder.windowsForOrdering(onScreen: [], remembered: [w(14)], all: allUserWindows,
+                                               rowIDs: userRowIDs)
+        XCTAssertEqual(r.windows, [w(14)])
+        XCTAssertEqual(r.source, .remembered)
+    }
+
+    func testRememberedDropsClosedTabs() {
+        // 99 is no longer any row's id: that tab was closed since the snapshot.
+        let r = FinderOrder.windowsForOrdering(onScreen: [], remembered: [w(99), w(14)], all: allUserWindows,
+                                               rowIDs: userRowIDs)
+        XCTAssertEqual(r.windows, [w(14)])
+        XCTAssertEqual(r.source, .remembered)
+        // The windows still open keep the remembered (front-to-back) order.
+        let kept = FinderOrder.windowsForOrdering(onScreen: [], remembered: [w(14), w(99), w(11)],
+                                                  all: allUserWindows, rowIDs: userRowIDs)
+        XCTAssertEqual(kept.windows, [w(14), w(11)])
+        XCTAssertEqual(kept.source, .remembered)
+        let gone = FinderOrder.windowsForOrdering(onScreen: [], remembered: [w(99)], all: allUserWindows,
+                                                  rowIDs: userRowIDs)
+        XCTAssertEqual(gone.windows, allUserWindows)
+        XCTAssertEqual(gone.source, .all)
+        let nothing = FinderOrder.windowsForOrdering(onScreen: [], remembered: [w(99)], all: [], rowIDs: userRowIDs)
+        XCTAssertEqual(nothing.windows, [])
+        XCTAssertEqual(nothing.source, FinderOrder.WindowSource.none)
+    }
+
+    func testOnScreenWinsOverRemembered() {
+        let r = FinderOrder.windowsForOrdering(onScreen: [w(12)], remembered: [w(14)], all: allUserWindows,
+                                               rowIDs: userRowIDs)
+        XCTAssertEqual(r.windows, [w(12)])
+        XCTAssertEqual(r.source, .onScreen)
     }
 
     func testFinderOnAnotherSpaceVisibleTabFirst() {
-        // The dialog's app is on another Space: no on-screen Finder window, AX sees no tab bar.
-        let screen = FinderOrder.windowsForOrdering(onScreen: [], all: [ScreenWindow(number: 14, frame: F)])
-        let r = FinderOrder.order(rows: userRows, screen: screen, tabBars: [])
+        // The dialog's app is on another Space: no on-screen Finder window, nothing remembered, AX sees
+        // no tab bar.
+        let chosen = FinderOrder.windowsForOrdering(onScreen: [], remembered: [], all: [w(14)], rowIDs: userRowIDs)
+        XCTAssertEqual(chosen.source, .all)
+        let r = FinderOrder.order(rows: userRows, screen: chosen.windows, tabBars: [])
         XCTAssertEqual(r.paths.first, "/Users/xx/")
         XCTAssertEqual(r.paths, ["/Users/xx/", "/p/xx1/", "/p/xx0/", "/p/xx2/", "/p/a/", "/p/b/"])
+    }
+
+    func testRememberedStateOrdersUserScenario() {
+        // Finder on another Space; the all-windows list has a window per tab, the first-created first,
+        // so it cannot tell the shown tab. The snapshot taken while the user was in Finder can.
+        let rememberedBar = bar(F, ["xx0", "xx1", "xx2", "a", "xx", "b"], selected: 4)
+        let chosen = FinderOrder.windowsForOrdering(onScreen: [], remembered: [w(14)], all: allUserWindows,
+                                                    rowIDs: Set(userRows.compactMap { $0.id }))
+        XCTAssertEqual(chosen.windows, [w(14)])
+        XCTAssertEqual(chosen.source, .remembered)
+        let r = FinderOrder.order(rows: userRows, screen: chosen.windows, tabBars: [rememberedBar])
+        XCTAssertEqual(r.paths, ["/Users/xx/", "/p/b/", "/p/xx0/", "/p/xx1/", "/p/xx2/", "/p/a/"])
     }
 
     func testVisibleTabByTitleWhenIdsDoNotMatch() {
