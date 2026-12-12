@@ -53,6 +53,18 @@ enum Debug {
     }
 }
 
+extension AXFetch {
+    /// For `--debug`: `show(value)`, by default the value itself; otherwise `label` followed by
+    /// "missing" or "unreadable (kind)".
+    func debugText(_ label: String = "", _ show: (T) -> String = { "\($0)" }) -> String {
+        switch self {
+        case .value(let value): return show(value)
+        case .missing: return label + "missing"
+        case .failed(let kind): return label + "unreadable (\(kind))"
+        }
+    }
+}
+
 /// Outside `Debug`, whose own `log` would shadow the global one.
 private func emit(_ message: String) {
     log("debug: \(message)")
@@ -111,13 +123,8 @@ private struct DumpWalk {
 
     /// Formats one read; an AX timeout ends the walk.
     private mutating func describe<T>(_ fetch: AXFetch<T>, _ name: String, _ show: (T) -> String) -> String {
-        switch fetch {
-        case .value(let value): return show(value)
-        case .missing: return "\(name)=none"
-        case .failed(let kind):
-            if kind == .timeout { stop = "AX timeout" }
-            return "\(name)=<\(kind)>"
-        }
+        if case .failed(.timeout) = fetch { stop = "AX timeout" }
+        return fetch.debugText("\(name)=", show)
     }
 }
 

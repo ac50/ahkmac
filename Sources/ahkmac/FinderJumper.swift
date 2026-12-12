@@ -626,24 +626,10 @@ private struct Dialog {
     /// For `--debug` (calibration, spec 5.0): the focused element as the pre-key checks read it,
     /// its pid and identifier, and whether it is CFEqual to `field`. Only call it inside a trace note.
     func focusNote(field: AXUIElement?) -> String {
-        let focused: AXUIElement
-        switch reader.focusedElement() {
-        case .value(let element): focused = element
-        case .missing: return "focused element missing"
-        case .failed(let kind): return "focused element unreadable (\(kind))"
-        }
-        let owner: String
-        switch reader.pid(focused) {
-        case .value(let value): owner = "\(value)"
-        case .missing: owner = "missing"
-        case .failed(let kind): owner = "unreadable (\(kind))"
-        }
-        let identifier: String
-        switch reader.info(focused) {
-        case .value(let info): identifier = info.identifier ?? "none"
-        case .missing: identifier = "missing"
-        case .failed(let kind): identifier = "unreadable (\(kind))"
-        }
+        let focusedFetch = reader.focusedElement()
+        guard case .value(let focused) = focusedFetch else { return focusedFetch.debugText("focused element ") }
+        let owner = reader.pid(focused).debugText()
+        let identifier = reader.info(focused).debugText { $0.identifier ?? "none" }
         let same = field.map { "\(CFEqual(focused, $0))" } ?? "n/a"
         return "focused element pid \(owner) (task \(pid)), id \(identifier), CFEqual to the field \(same)"
     }
@@ -727,14 +713,9 @@ private func rectText(_ rect: AXRect?) -> String {
     return "\(text(rect.x)),\(text(rect.y)) \(text(rect.width))x\(text(rect.height))"
 }
 
-/// For `--debug`: the previous jump's panel element, read again — value, gone or other.
+/// For `--debug`: the previous jump's panel element, read again ("unreadable (gone)" once it closed).
 private func previousElementState(_ fetch: AXFetch<AXNodeInfo>) -> String {
-    switch fetch {
-    case .value: return "value"
-    case .failed(.gone): return "gone"
-    case .missing: return "other (missing)"
-    case .failed(let kind): return "other (\(kind))"
-    }
+    fetch.debugText { _ in "value" }
 }
 
 /// The part of the pre-key check that failed, for the log.

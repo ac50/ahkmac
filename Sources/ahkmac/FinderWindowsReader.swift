@@ -6,7 +6,8 @@ import Foundation
 /// Spec 5.8: the two sources that order Finder's tabs besides AppleScript — the system's
 /// window list (on-screen, or all windows) and Finder's tab bars, read through Accessibility.
 /// The merge is `FinderOrder.order` (Core). Call from the action queue or the Finder snapshot
-/// queue, never from the main thread. Results go to `Debug.log` only.
+/// queue, never from the main thread. It logs only through `Debug.log`; the results, the tab-bar
+/// read's note included, go back to the caller.
 enum FinderWindowsReader {
     /// Finder's bundle id (`FinderFolder.finderBundleID`).
     static var finderBundleID: String { FinderFolder.finderBundleID }
@@ -42,9 +43,7 @@ enum FinderWindowsReader {
                   let number = (entry[kCGWindowNumber as String] as? NSNumber)?.intValue,
                   let bounds = entry[kCGWindowBounds as String] as? NSDictionary,
                   let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { return nil }
-            return ScreenWindow(number: number, frame: AXRect(x: Double(rect.origin.x), y: Double(rect.origin.y),
-                                                              width: Double(rect.size.width),
-                                                              height: Double(rect.size.height)))
+            return ScreenWindow(number: number, frame: AXRect(rect))
         }
     }
 
@@ -54,70 +53,6 @@ enum FinderWindowsReader {
     /// says which and why. Never throws.
     static func tabBars(pid: pid_t) -> (bars: [TabBar], note: String) {
         TabBarRead(pid: pid).run()
-    }
-
-    // MARK: - AX helpers
-
-    /// One attribute; errors classified with `AXErrorCodes.classify` (spec 5.0).
-    fileprivate static func copy(_ element: AXUIElement, _ attribute: String) -> AXFetch<AnyObject> {
-        var raw: CFTypeRef?
-        let err = AXUIElementCopyAttributeValue(element, attribute as CFString, &raw)
-        guard err == .success else { return fetchError(Int32(err.rawValue)) }
-        guard let raw else { return .missing }
-        return .value(raw)
-    }
-
-    /// One batched read (options 0, spec 5.0): an absent attribute is nil, any other
-    /// per-entry error fails the read.
-    fileprivate static func batch(_ element: AXUIElement, _ attributes: [String]) -> AXFetch<[AnyObject?]> {
-        var values: CFArray?
-        let err = AXUIElementCopyMultipleAttributeValues(element, attributes as CFArray,
-                                                         AXCopyMultipleAttributeOptions(rawValue: 0), &values)
-        guard err == .success else { return fetchError(Int32(err.rawValue)) }
-        let raw: AnyObject? = values
-        let items = raw as? [AnyObject] ?? []
-        var result: [AnyObject?] = []
-        for index in attributes.indices {
-            let entry: AnyObject? = index < items.count ? items[index] : nil
-            guard let object = entry, let code = errorCode(object) else {
-                result.append(entry)
-                continue
-            }
-            if let kind = AXErrorCodes.classify(code), kind != .missing { return .failed(kind) }
-            result.append(nil)
-        }
-        return .value(result)
-    }
-
-    /// The AXUIElements of an array value; nil when the value is not an array.
-    fileprivate static func elements(_ object: AnyObject) -> [AXUIElement]? {
-        guard let items = object as? [AnyObject] else { return nil }
-        return items.compactMap { CFGetTypeID($0) == AXUIElementGetTypeID() ? ($0 as! AXUIElement) : nil }
-    }
-
-    /// x of an AXValue holding a CGPoint.
-    fileprivate static func pointX(_ object: AnyObject?) -> Double? {
-        var point = CGPoint.zero
-        guard let object, CFGetTypeID(object) == AXValueGetTypeID() else { return nil }
-        let value = object as! AXValue
-        guard AXValueGetType(value) == .cgPoint, AXValueGetValue(value, .cgPoint, &point) else { return nil }
-        return Double(point.x)
-    }
-
-    /// `.missing` for absent attributes, `.failed` otherwise.
-    private static func fetchError<T>(_ code: Int32) -> AXFetch<T> {
-        guard let kind = AXErrorCodes.classify(code), kind != .missing else { return .missing }
-        return .failed(kind)
-    }
-
-    /// The code of a batched entry that is an AXError value.
-    private static func errorCode(_ object: AnyObject) -> Int32? {
-        guard CFGetTypeID(object) == AXValueGetTypeID() else { return nil }
-        let value = object as! AXValue
-        guard AXValueGetType(value) == .axError else { return nil }
-        var code: Int32 = AXErrorCodes.failure
-        _ = AXValueGetValue(value, .axError, &code)
-        return code
     }
 }
 
@@ -152,8 +87,9 @@ private final class TabBarRead {
         var bars: [TabBar] = []
         let windows: [AXUIElement]
         do {
-            windows = try ask("AXWindows") { FinderWindowsReader.copy(reader.app, kAXWindowsAttribute) }
-                .flatMap(FinderWindowsReader.elements) ?? []
+            windows = try ask("AXWindows") {
+                AXElementReader.copy(reader.app, kAXWindowsAttribute).flatMap(AXElementReader.elements)
+            } ?? []
         } catch {
             windows = []
             skipped.append("stopped: \(Self.stop(error).reason)")
@@ -189,7 +125,7 @@ private final class TabBarRead {
         let children = try ask("window children") { reader.children(window) } ?? []
         var group: AXUIElement?
         for child in children {
-            let role = try ask("child role") { FinderWindowsReader.copy(child, kAXRoleAttribute) }
+            let role = try ask("child role") { AXElementReader.copy(child, kAXRoleAttribute) }
             if role as? String == FinderAXNames.tabGroup {
                 group = child
                 break
@@ -205,19 +141,20 @@ private final class TabBarRead {
     /// skips the "+" button). x is the tab's position; when any tab has none, every tab's
     /// index in the list is used instead, so the list order is kept.
     private func buttons(of group: AXUIElement) throws -> [TabButton] {
-        var tabs = try ask("AXTabs") { FinderWindowsReader.copy(group, FinderAXNames.tabs) }
-            .flatMap(FinderWindowsReader.elements) ?? []
+        var tabs = try ask("AXTabs") {
+            AXElementReader.copy(group, FinderAXNames.tabs).flatMap(AXElementReader.elements)
+        } ?? []
         let fromChildren = tabs.isEmpty
         if fromChildren { tabs = try ask("tab group children") { reader.children(group) } ?? [] }
         var read: [(title: String, x: Double?, selected: Bool?)] = []
         for tab in tabs {
-            guard let values = try ask("tab attributes", { FinderWindowsReader.batch(tab, Self.tabAttributes) })
+            guard let values = try ask("tab attributes", { AXElementReader.batch(tab, Self.tabAttributes) })
             else { continue }
             if fromChildren, values[0] as? String != FinderAXNames.radioButton
                 || values[1] as? String != FinderAXNames.tabButton { continue }
+            let x = values[4].flatMap(AXElementReader.point).map { Double($0.x) }
             // AXValue is 1 or true for the selected tab: CFBoolean and CFNumber both read as NSNumber.
-            read.append((title: values[2] as? String ?? "", x: FinderWindowsReader.pointX(values[4]),
-                         selected: (values[3] as? NSNumber)?.boolValue))
+            read.append((title: values[2] as? String ?? "", x: x, selected: (values[3] as? NSNumber)?.boolValue))
         }
         let byPosition = read.allSatisfy { $0.x != nil }
         return read.enumerated().map { index, tab in
@@ -233,10 +170,10 @@ private final class TabBarRead {
             throw TabReadStop(reason: "\(Int(budget * 1000)) ms budget used before \(what)", endsRead: true)
         }
         calls += 1
-        switch call() {
-        case .value(let value): return value
-        case .missing: return nil
-        case .failed(let kind): throw TabReadStop(reason: "\(what): \(kind)", endsRead: kind == .timeout)
+        do {
+            return try call().get()
+        } catch let error as AXReadError {
+            throw TabReadStop(reason: "\(what): \(error.kind)", endsRead: error.kind == .timeout)
         }
     }
 

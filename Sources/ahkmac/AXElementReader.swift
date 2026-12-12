@@ -16,71 +16,58 @@ struct AXElementReader: AXTreeReader {
 
     /// From the app element only, never system-wide: another app's window must not count.
     func focusedWindow() -> AXFetch<AXUIElement> {
-        Self.copy(app, kAXFocusedWindowAttribute).then(Self.element)
+        Self.copy(app, kAXFocusedWindowAttribute).flatMap(Self.element)
     }
 
     func mainWindow() -> AXFetch<AXUIElement> {
-        Self.copy(app, kAXMainWindowAttribute).then(Self.element)
+        Self.copy(app, kAXMainWindowAttribute).flatMap(Self.element)
     }
 
     /// The open/save panel lives in another process, so the system-wide focus is read
     /// first; the app element is the fallback when that is missing or fails.
     func focusedElement() -> AXFetch<AXUIElement> {
-        let systemWide = Self.copy(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute).then(Self.element)
+        let systemWide = Self.copy(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute).flatMap(Self.element)
         if case .value = systemWide { return systemWide }
-        return Self.copy(app, kAXFocusedUIElementAttribute).then(Self.element)
+        return Self.copy(app, kAXFocusedUIElementAttribute).flatMap(Self.element)
     }
 
     private static let infoAttributes = [kAXRoleAttribute, kAXSubroleAttribute, kAXIdentifierAttribute,
                                          kAXTitleAttribute, kAXPositionAttribute, kAXSizeAttribute]
 
-    /// One batched call (options 0, so one bad attribute does not hide the others);
-    /// a missing entry leaves its field nil, any other per-entry error fails the read.
+    /// One batched call (`batch`): a missing entry leaves its field nil, any other per-entry
+    /// error fails the read.
     func info(_ node: AXUIElement) -> AXFetch<AXNodeInfo> {
-        var values: CFArray?
-        let err = AXUIElementCopyMultipleAttributeValues(node, Self.infoAttributes as CFArray,
-                                                         AXCopyMultipleAttributeOptions(rawValue: 0), &values)
-        guard err == .success else { return Self.fetchError(Int32(err.rawValue)) }
-        let raw: AnyObject? = values
-        let items = raw as? [AnyObject] ?? []
-        var entries: [AnyObject?] = []
-        for index in Self.infoAttributes.indices {
-            switch Self.entry(index < items.count ? items[index] : nil) {
-            case .value(let object): entries.append(object)
-            case .missing: entries.append(nil)
-            case .failed(let kind): return .failed(kind)
+        Self.batch(node, Self.infoAttributes).flatMap { entries in
+            var info = AXNodeInfo(role: entries[0] as? String, subrole: entries[1] as? String,
+                                  identifier: entries[2] as? String, title: entries[3] as? String)
+            if let position = entries[4].flatMap(Self.point), let size = entries[5].flatMap(Self.size) {
+                info.frame = AXRect(CGRect(origin: position, size: size))
             }
+            return .value(info)
         }
-        var info = AXNodeInfo(role: entries[0] as? String, subrole: entries[1] as? String,
-                              identifier: entries[2] as? String, title: entries[3] as? String)
-        if let position = entries[4].flatMap(Self.point), let size = entries[5].flatMap(Self.size) {
-            info.frame = AXRect(x: Double(position.x), y: Double(position.y),
-                                width: Double(size.width), height: Double(size.height))
-        }
-        return .value(info)
     }
 
     func parent(_ node: AXUIElement) -> AXFetch<AXUIElement> {
-        Self.copy(node, kAXParentAttribute).then(Self.element)
+        Self.copy(node, kAXParentAttribute).flatMap(Self.element)
     }
 
     func children(_ node: AXUIElement) -> AXFetch<[AXUIElement]> {
-        Self.copy(node, kAXChildrenAttribute).then(Self.elements)
+        Self.copy(node, kAXChildrenAttribute).flatMap(Self.elements)
     }
 
     func selectedRows(_ node: AXUIElement) -> AXFetch<[AXUIElement]> {
-        Self.copy(node, kAXSelectedRowsAttribute).then(Self.elements)
+        Self.copy(node, kAXSelectedRowsAttribute).flatMap(Self.elements)
     }
 
     func value(_ node: AXUIElement) -> AXFetch<String> {
-        Self.copy(node, kAXValueAttribute).then { object in
+        Self.copy(node, kAXValueAttribute).flatMap { object in
             guard let text = object as? String else { return .missing }
             return .value(text)
         }
     }
 
     func isFocused(_ node: AXUIElement) -> AXFetch<Bool> {
-        Self.copy(node, kAXFocusedAttribute).then { object in
+        Self.copy(node, kAXFocusedAttribute).flatMap { object in
             guard let number = object as? NSNumber else { return .missing }
             return .value(number.boolValue)
         }
@@ -89,7 +76,7 @@ struct AXElementReader: AXTreeReader {
     func pid(_ node: AXUIElement) -> AXFetch<Int32> {
         var owner: pid_t = 0
         let err = AXUIElementGetPid(node, &owner)
-        guard err == .success else { return Self.fetchError(Int32(err.rawValue)) }
+        guard err == .success else { return .fromError(Int32(err.rawValue)) }
         return .value(owner)
     }
 
@@ -97,20 +84,50 @@ struct AXElementReader: AXTreeReader {
         CFEqual(a, b)
     }
 
-    // MARK: - Helpers
+    // MARK: - Helpers (also used by `FinderWindowsReader`)
 
-    private static func copy(_ element: AXUIElement, _ attribute: String) -> AXFetch<AnyObject> {
+    /// One attribute (spec 5.0).
+    static func copy(_ element: AXUIElement, _ attribute: String) -> AXFetch<AnyObject> {
         var raw: CFTypeRef?
         let err = AXUIElementCopyAttributeValue(element, attribute as CFString, &raw)
-        guard err == .success else { return fetchError(Int32(err.rawValue)) }
+        guard err == .success else { return .fromError(Int32(err.rawValue)) }
         guard let raw else { return .missing }
         return .value(raw)
     }
 
-    /// `.missing` for absent attributes (and, defensively, for success), `.failed` otherwise.
-    private static func fetchError<T>(_ code: Int32) -> AXFetch<T> {
-        guard let kind = AXErrorCodes.classify(code), kind != .missing else { return .missing }
-        return .failed(kind)
+    /// One batched call (options 0, so one bad attribute does not hide the others), one entry
+    /// per attribute: a missing entry is nil, any other per-entry error fails the read.
+    static func batch(_ element: AXUIElement, _ attributes: [String]) -> AXFetch<[AnyObject?]> {
+        var values: CFArray?
+        let err = AXUIElementCopyMultipleAttributeValues(element, attributes as CFArray,
+                                                         AXCopyMultipleAttributeOptions(rawValue: 0), &values)
+        guard err == .success else { return .fromError(Int32(err.rawValue)) }
+        let raw: AnyObject? = values
+        let items = raw as? [AnyObject] ?? []
+        var entries: [AnyObject?] = []
+        for index in attributes.indices {
+            switch entry(index < items.count ? items[index] : nil) {
+            case .value(let object): entries.append(object)
+            case .missing: entries.append(nil)
+            case .failed(let kind): return .failed(kind)
+            }
+        }
+        return .value(entries)
+    }
+
+    /// The AXUIElements of an array value; `.missing` when the value is not an array.
+    static func elements(_ object: AnyObject) -> AXFetch<[AXUIElement]> {
+        guard let items = object as? [AnyObject] else { return .missing }
+        return .value(items.compactMap { item in
+            CFGetTypeID(item) == AXUIElementGetTypeID() ? (item as! AXUIElement) : nil
+        })
+    }
+
+    /// The CGPoint of an AXValue holding one.
+    static func point(_ object: AnyObject) -> CGPoint? {
+        var point = CGPoint.zero
+        guard let value = axValue(object, .cgPoint), AXValueGetValue(value, .cgPoint, &point) else { return nil }
+        return point
     }
 
     /// One entry of a CopyMultipleAttributeValues result: errors arrive as AXValues.
@@ -119,19 +136,13 @@ struct AXElementReader: AXTreeReader {
         guard let value = axValue(object, .axError) else { return .value(object) }
         var code: Int32 = AXErrorCodes.failure
         _ = AXValueGetValue(value, .axError, &code)
-        return fetchError(code)
+        return .fromError(code)
     }
 
     private static func axValue(_ object: AnyObject, _ type: AXValueType) -> AXValue? {
         guard CFGetTypeID(object) == AXValueGetTypeID() else { return nil }
         let value = object as! AXValue
         return AXValueGetType(value) == type ? value : nil
-    }
-
-    private static func point(_ object: AnyObject) -> CGPoint? {
-        var point = CGPoint.zero
-        guard let value = axValue(object, .cgPoint), AXValueGetValue(value, .cgPoint, &point) else { return nil }
-        return point
     }
 
     private static func size(_ object: AnyObject) -> CGSize? {
@@ -144,22 +155,13 @@ struct AXElementReader: AXTreeReader {
         guard CFGetTypeID(object) == AXUIElementGetTypeID() else { return .missing }
         return .value(object as! AXUIElement)
     }
-
-    private static func elements(_ object: AnyObject) -> AXFetch<[AXUIElement]> {
-        guard let items = object as? [AnyObject] else { return .missing }
-        return .value(items.compactMap { item in
-            CFGetTypeID(item) == AXUIElementGetTypeID() ? (item as! AXUIElement) : nil
-        })
-    }
 }
 
-private extension AXFetch {
-    func then<U>(_ transform: (T) -> AXFetch<U>) -> AXFetch<U> {
-        switch self {
-        case .value(let value): return transform(value)
-        case .missing: return .missing
-        case .failed(let kind): return .failed(kind)
-        }
+extension AXRect {
+    /// The rect's origin and size as they are (not standardized).
+    init(_ rect: CGRect) {
+        self.init(x: Double(rect.origin.x), y: Double(rect.origin.y),
+                  width: Double(rect.size.width), height: Double(rect.size.height))
     }
 }
 
@@ -170,10 +172,6 @@ enum AXWrite {
     static func setGlobalTimeout(_ seconds: Float) {
         let err = AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), seconds)
         if err != .success { log("cannot set the accessibility timeout (AXError \(err.rawValue))") }
-    }
-
-    static func setTimeout(_ element: AXUIElement, _ seconds: Float) {
-        _ = AXUIElementSetMessagingTimeout(element, seconds)
     }
 
     static func setValue(_ element: AXUIElement, _ text: String) -> AXErrorKind? {
